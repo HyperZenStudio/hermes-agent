@@ -1,10 +1,10 @@
-import { useEffect, useState, useCallback, useRef } from "react";
+import { useEffect, useState, useCallback, useRef, useMemo } from "react";
 import { Link } from "react-router-dom";
 import { fetchJSON } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Button } from "@nous-research/ui/ui/components/button";
 import { Spinner } from "@nous-research/ui/ui/components/spinner";
-import { Maximize2, Minimize2, RotateCw } from "lucide-react";
+import { Maximize2, Minimize2, RotateCw, Pause, Play } from "lucide-react";
 
 /* ── Types ─────────────────────────────────────────────────────── */
 
@@ -40,6 +40,8 @@ interface AgentSprite {
   y: number;
   targetX: number;
   targetY: number;
+  path: { x: number; y: number }[];
+  pathIndex: number;
   animProgress: number;
   toolCalls: number;
   cost: number;
@@ -64,7 +66,7 @@ interface FleetAgent {
 const WORKSTATIONS: Workstation[] = [
   { id: "research", label: "Research Desk", emoji: "📚", x: 50, y: 180, w: 180, h: 120, color: "#7c3aed" },
   { id: "code", label: "Code Forge", emoji: "⚡", x: 280, y: 180, w: 180, h: 120, color: "#0891b2" },
-  { id: "planning", label: "Planning Table", emoji: "🗺️", x: 510, y: 180, w: 180, h: 120, color: "#d97706" },
+  { id: "planning", label: "Planning Table", emoji: "🗺", x: 510, y: 180, w: 180, h: 120, color: "#d97706" },
   { id: "communication", label: "Comm Hub", emoji: "📡", x: 50, y: 350, w: 180, h: 120, color: "#4f46e5" },
   { id: "analysis", label: "Analysis Lab", emoji: "🔬", x: 280, y: 350, w: 180, h: 120, color: "#059669" },
   { id: "media", label: "Media Studio", emoji: "🎨", x: 510, y: 350, w: 180, h: 120, color: "#db2777" },
@@ -74,8 +76,12 @@ const WORKSTATIONS: Workstation[] = [
 
 const CANVAS_W = 740;
 const CANVAS_H = 640;
+const GRID = 10;
+const COLS = Math.floor(CANVAS_W / GRID);
+const ROWS = Math.floor(CANVAS_H / GRID);
+const AGENT_SPEED = 0.8;
+const PATH_STEP = GRID;
 
-// Tool → workstation mapping
 function toolToWorkstation(tool: string): WorkstationType {
   const t = (tool || "").toLowerCase();
   if (/web_search|browser|read_file|search_files|research|fact_store/.test(t)) return "research";
@@ -94,18 +100,125 @@ function statusToWorkstation(status: string, tool?: string): WorkstationType {
   return "idle";
 }
 
-/* ── A* Pathfinding (deferred to Slice 3) ──────────────────────────
- * Grid-based A* is implemented but not wired yet — agents use
- * direct positioning. When agent movement animations are added:
- *   1. Uncomment astar() below and call it in the render loop
- *   2. Use GRID=10 for the pathfinding resolution
- *   3. workstations are blocked cells in the walkable grid
- */
+/* ── A* Pathfinding ────────────────────────────────────────────── */
 
-// Grid constants preserved for future pathfinding
-// const GRID = 10;
-// const COLS = CANVAS_W / GRID;
-// const ROWS = CANVAS_H / GRID;
+interface GridNode {
+  x: number;
+  y: number;
+  g: number;
+  h: number;
+  f: number;
+  parent: GridNode | null;
+}
+
+function buildWalkableGrid(): boolean[][] {
+  const grid: boolean[][] = [];
+  for (let row = 0; row < ROWS; row++) {
+    grid[row] = [];
+    for (let col = 0; col < COLS; col++) {
+      grid[row][col] = true;
+    }
+  }
+  for (const ws of WORKSTATIONS) {
+    const x0 = Math.floor(ws.x / GRID);
+    const y0 = Math.floor(ws.y / GRID);
+    const x1 = Math.min(COLS - 1, Math.floor((ws.x + ws.w) / GRID));
+    const y1 = Math.min(ROWS - 1, Math.floor((ws.y + ws.h) / GRID));
+    for (let row = y0; row <= y1; row++) {
+      for (let col = x0; col <= x1; col++) {
+        grid[row][col] = false;
+      }
+    }
+  }
+  return grid;
+}
+
+function manhattan(a: GridNode, b: GridNode): number {
+  return Math.abs(a.x - b.x) + Math.abs(a.y - b.y);
+}
+
+function astar(
+  startX: number,
+  startY: number,
+  endX: number,
+  endY: number,
+  grid: boolean[][],
+): { x: number; y: number }[] {
+  const sx = Math.max(0, Math.min(COLS - 1, Math.floor(startX / GRID)));
+  const sy = Math.max(0, Math.min(ROWS - 1, Math.floor(startY / GRID)));
+  const ex = Math.max(0, Math.min(COLS - 1, Math.floor(endX / GRID)));
+  const ey = Math.max(0, Math.min(ROWS - 1, Math.floor(endY / GRID)));
+
+  const start: GridNode = { x: sx, y: sy, g: 0, h: 0, f: 0, parent: null };
+  const end: GridNode = { x: ex, y: ey, g: 0, h: 0, f: 0, parent: null };
+  start.h = manhattan(start, end);
+  start.f = start.h;
+
+  const open: GridNode[] = [start];
+  const closed = new Set<string>();
+  const key = (n: GridNode) => `${n.x},${n.y}`;
+
+  while (open.length > 0) {
+    open.sort((a, b) => a.f - b.f);
+    const current = open.shift()!;
+    const ck = key(current);
+
+    if (current.x === end.x && current.y === end.y) {
+      const path: { x: number; y: number }[] = [];
+      let node: GridNode | null = current;
+      while (node) {
+        path.push({ x: node.x * GRID + GRID / 2, y: node.y * GRID + GRID / 2 });
+        node = node.parent;
+      }
+      path.reverse();
+      return simplifyPath(path, PATH_STEP);
+    }
+
+    closed.add(ck);
+
+    for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+      const nx = current.x + dx;
+      const ny = current.y + dy;
+      if (nx < 0 || nx >= COLS || ny < 0 || ny >= ROWS) continue;
+      if (!grid[ny]?.[nx]) continue;
+      const nk = `${nx},${ny}`;
+      if (closed.has(nk)) continue;
+
+      const g = current.g + 1;
+      const existing = open.find((n) => n.x === nx && n.y === ny);
+      if (!existing) {
+        const node: GridNode = {
+          x: nx, y: ny, g,
+          h: manhattan({ x: nx, y: ny, g: 0, h: 0, f: 0, parent: null }, end),
+          f: 0, parent: current,
+        };
+        node.f = node.g + node.h;
+        open.push(node);
+      } else if (g < existing.g) {
+        existing.g = g;
+        existing.f = g + existing.h;
+        existing.parent = current;
+      }
+    }
+  }
+
+  return [{ x: startX, y: startY }, { x: endX, y: endY }];
+}
+
+function simplifyPath(path: { x: number; y: number }[], minDist: number): { x: number; y: number }[] {
+  if (path.length <= 2) return path;
+  const simplified: { x: number; y: number }[] = [path[0]];
+  for (let i = 1; i < path.length - 1; i++) {
+    const prev = simplified[simplified.length - 1];
+    const dx = path[i].x - prev.x;
+    const dy = path[i].y - prev.y;
+    if (Math.sqrt(dx * dx + dy * dy) >= minDist) {
+      simplified.push(path[i]);
+    }
+  }
+  simplified.push(path[path.length - 1]);
+  return simplified;
+}
 
 /* ── Main Component ────────────────────────────────────────────── */
 
@@ -118,13 +231,22 @@ export default function FleetVisualizationPage() {
   const animFrame = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
+  const [paused, setPaused] = useState(false);
+  const liveRegionRef = useRef<HTMLDivElement>(null);
+  const prevAgentSummary = useRef("");
+
+  const prefersReducedMotion = useMemo(() => {
+    if (typeof window === "undefined") return false;
+    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  }, []);
+
+  const walkableGrid = useMemo(() => buildWalkableGrid(), []);
 
   const loadFleet = useCallback(async () => {
     try {
       const raw = await fetchJSON<unknown>(
         "/api/plugins/mission-control/fleet/tree",
       );
-      // The fleet/tree endpoint returns { orchestrations: [...], scanned: N, ... }
       const trees: FleetAgent[] = Array.isArray(raw)
         ? raw
         : (raw as { orchestrations?: FleetAgent[] })?.orchestrations ?? [];
@@ -134,7 +256,6 @@ export default function FleetVisualizationPage() {
         return;
       }
 
-      // Flatten tree into agent sprites
       const flat: AgentSprite[] = [];
 
       function walk(node: FleetAgent, depth: number) {
@@ -144,6 +265,11 @@ export default function FleetVisualizationPage() {
         const centerX = wsDef ? wsDef.x + wsDef.w / 2 : 100;
         const centerY = wsDef ? wsDef.y + wsDef.h / 2 : 100;
 
+        const jitterX = wsDef ? (Math.random() - 0.5) * wsDef.w * 0.6 : 0;
+        const jitterY = wsDef ? (Math.random() - 0.5) * wsDef.h * 0.6 : 0;
+        const targetX = centerX + jitterX;
+        const targetY = centerY + jitterY;
+
         flat.push({
           id: node.session_id,
           title: node.title || node.session_id?.slice(0, 8) || "Agent",
@@ -151,10 +277,12 @@ export default function FleetVisualizationPage() {
           status: (node.status as AgentSprite["status"]) || "stale",
           currentTool: node.current_tool || "thinking",
           workstationId: ws,
-          x: centerX + (Math.random() - 0.5) * 40,
-          y: centerY + (Math.random() - 0.5) * 40,
-          targetX: centerX + (Math.random() - 0.5) * 40,
-          targetY: centerY + (Math.random() - 0.5) * 40,
+          x: targetX,
+          y: targetY,
+          targetX,
+          targetY,
+          path: [],
+          pathIndex: 0,
           animProgress: 1,
           toolCalls: node.tool_call_count || 0,
           cost,
@@ -172,13 +300,42 @@ export default function FleetVisualizationPage() {
         walk(tree, 0);
       }
 
-      setAgents(flat);
+      setAgents((prev) => {
+        const prevMap = new Map(prev.map((a) => [a.id, a]));
+        return flat.map((agent) => {
+          const prevAgent = prevMap.get(agent.id);
+          if (
+            prevAgent &&
+            prevAgent.workstationId === agent.workstationId &&
+            prevAgent.status === agent.status
+          ) {
+            return {
+              ...agent,
+              x: prevAgent.x,
+              y: prevAgent.y,
+              targetX: prevAgent.targetX,
+              targetY: prevAgent.targetY,
+              path: prevAgent.path,
+              pathIndex: prevAgent.pathIndex,
+              animProgress: prevAgent.animProgress,
+            };
+          }
+          if (prevAgent && prevAgent.workstationId !== agent.workstationId) {
+            const path = prefersReducedMotion
+              ? []
+              : astar(prevAgent.x, prevAgent.y, agent.targetX, agent.targetY, walkableGrid);
+            return { ...agent, x: prevAgent.x, y: prevAgent.y, path, pathIndex: 0, animProgress: 0 };
+          }
+          return agent;
+        });
+      });
+
       setLoading(false);
     } catch (e) {
       setError(String(e));
       setLoading(false);
     }
-  }, []);
+  }, [prefersReducedMotion, walkableGrid]);
 
   useEffect(() => {
     void loadFleet();
@@ -201,11 +358,16 @@ export default function FleetVisualizationPage() {
     canvas.style.height = `${CANVAS_H}px`;
     ctx.scale(dpr, dpr);
 
+    let lastTime = performance.now();
+
     function draw() {
       if (!ctx) return;
+      const now = performance.now();
+      const dt = Math.min(now - lastTime, 50);
+      lastTime = now;
+
       ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
 
-      // Background grid
       ctx.strokeStyle = "rgba(255,255,255,0.03)";
       ctx.lineWidth = 1;
       for (let x = 0; x < CANVAS_W; x += 40) {
@@ -221,9 +383,7 @@ export default function FleetVisualizationPage() {
         ctx.stroke();
       }
 
-      // Draw workstations
       for (const ws of WORKSTATIONS) {
-        // Floor
         ctx.fillStyle = ws.color + "15";
         ctx.strokeStyle = ws.color + "40";
         ctx.lineWidth = 1;
@@ -232,18 +392,15 @@ export default function FleetVisualizationPage() {
         ctx.fill();
         ctx.stroke();
 
-        // Label
         ctx.fillStyle = ws.color + "CC";
         ctx.font = "bold 11px 'JetBrains Mono', 'Fira Code', monospace";
         ctx.textAlign = "center";
         ctx.fillText(ws.label, ws.x + ws.w / 2, ws.y + ws.h / 2 - 6);
 
-        // Emoji
         ctx.font = "18px sans-serif";
         ctx.fillText(ws.emoji, ws.x + ws.w / 2, ws.y + ws.h / 2 + 18);
       }
 
-      // Paths between workstations (subtle)
       const pathPairs: [WorkstationType, WorkstationType][] = [
         ["research", "code"],
         ["code", "planning"],
@@ -267,7 +424,6 @@ export default function FleetVisualizationPage() {
       }
       ctx.setLineDash([]);
 
-      // Agent count badge per workstation
       for (const ws of WORKSTATIONS) {
         const count = agents.filter((a) => a.workstationId === ws.id).length;
         if (count === 0) continue;
@@ -284,9 +440,45 @@ export default function FleetVisualizationPage() {
         ctx.fillText(String(count), bx, by);
       }
 
-      // Draw agents
       const iconSize = 12;
-      for (const agent of agents) {
+      const speed = prefersReducedMotion ? Infinity : AGENT_SPEED * (dt / 16.667);
+
+      const agentPositions = agents.map((a) => ({ ...a }));
+
+      for (const agent of agentPositions) {
+        if (!paused && agent.path.length > 0 && agent.pathIndex < agent.path.length) {
+          const waypoint = agent.path[agent.pathIndex];
+          const dx = waypoint.x - agent.x;
+          const dy = waypoint.y - agent.y;
+          const dist = Math.sqrt(dx * dx + dy * dy);
+          if (dist < speed) {
+            agent.x = waypoint.x;
+            agent.y = waypoint.y;
+            agent.pathIndex++;
+            if (agent.pathIndex >= agent.path.length) {
+              agent.animProgress = 1;
+              agent.path = [];
+              agent.pathIndex = 0;
+            }
+          } else {
+            agent.x += (dx / dist) * speed;
+            agent.y += (dy / dist) * speed;
+            agent.animProgress = 1 - ((agent.path.length - agent.pathIndex) / agent.path.length);
+          }
+        } else if (!paused && agent.animProgress < 1 && agent.path.length === 0) {
+          const dx = agent.targetX - agent.x;
+          const dy = agent.targetY - agent.y;
+          const dist = Math.sqrt(dx * dx + dy * dy);
+          if (dist < speed) {
+            agent.x = agent.targetX;
+            agent.y = agent.targetY;
+            agent.animProgress = 1;
+          } else {
+            agent.x += (dx / dist) * speed;
+            agent.y += (dy / dist) * speed;
+          }
+        }
+
         const alpha = agent.status === "stale" ? 0.4 : 1;
         let color = "#a78bfa";
         if (agent.status === "completed") color = "#34d399";
@@ -295,7 +487,18 @@ export default function FleetVisualizationPage() {
 
         ctx.globalAlpha = alpha;
 
-        // Glow
+        if (agent.path.length > 0 && agent.pathIndex > 0 && agent.pathIndex < agent.path.length) {
+          const prevWp = agent.path[agent.pathIndex - 1];
+          ctx.strokeStyle = color + "20";
+          ctx.lineWidth = 1;
+          ctx.setLineDash([2, 4]);
+          ctx.beginPath();
+          ctx.moveTo(prevWp.x, prevWp.y);
+          ctx.lineTo(agent.x, agent.y);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+
         const gradient = ctx.createRadialGradient(agent.x, agent.y, 0, agent.x, agent.y, 16);
         gradient.addColorStop(0, color + "60");
         gradient.addColorStop(1, "transparent");
@@ -304,20 +507,17 @@ export default function FleetVisualizationPage() {
         ctx.arc(agent.x, agent.y, 16, 0, Math.PI * 2);
         ctx.fill();
 
-        // Body
         ctx.fillStyle = color;
         ctx.beginPath();
         ctx.arc(agent.x, agent.y, iconSize, 0, Math.PI * 2);
         ctx.fill();
 
-        // Inner ring
         ctx.strokeStyle = "#fff";
         ctx.lineWidth = 1.5;
         ctx.beginPath();
         ctx.arc(agent.x, agent.y, iconSize + 2, 0, Math.PI * 2);
         ctx.stroke();
 
-        // Running pulse
         if (agent.status === "running") {
           const pulseR = iconSize + 3 + Math.sin(Date.now() / 400) * 2;
           ctx.strokeStyle = color + "40";
@@ -330,11 +530,49 @@ export default function FleetVisualizationPage() {
         ctx.globalAlpha = 1;
       }
 
+      if (animFrame.current % 3 === 0) {
+        setAgents((prev) =>
+          prev.map((a, i) => {
+            const updated = agentPositions[i];
+            if (!updated) return a;
+            return {
+              ...a,
+              x: updated.x,
+              y: updated.y,
+              path: updated.path,
+              pathIndex: updated.pathIndex,
+              animProgress: updated.animProgress,
+            };
+          }),
+        );
+      }
+
       animFrame.current = requestAnimationFrame(draw);
     }
 
     draw();
     return () => cancelAnimationFrame(animFrame.current);
+  }, [agents, paused, prefersReducedMotion]);
+
+  /* ── Screen reader announcements ─────────────────────────────── */
+
+  useEffect(() => {
+    const live = liveRegionRef.current;
+    if (!live) return;
+    const counts: Record<WorkstationType, number> = {
+      research: 0, code: 0, planning: 0, communication: 0, analysis: 0, media: 0, idle: 0, error: 0,
+    };
+    for (const a of agents) {
+      counts[a.workstationId]++;
+    }
+    const running = agents.filter((a) => a.status === "running").length;
+    const errored = agents.filter((a) => a.status === "error").length;
+    const summary = `${agents.length} agents: ${running} running, ${errored} errors`;
+    if (summary !== prevAgentSummary.current) {
+      prevAgentSummary.current = summary;
+      live.textContent = summary;
+      setTimeout(() => { if (live) live.textContent = ""; }, 100);
+    }
   }, [agents]);
 
   /* ── Hover detection ─────────────────────────────────────────── */
@@ -347,13 +585,11 @@ export default function FleetVisualizationPage() {
       const scaleY = CANVAS_H / rect.height;
       const mx = (e.clientX - rect.left) * scaleX;
       const my = (e.clientY - rect.top) * scaleY;
-
       const hit = agents.find((a) => {
         const dx = a.x - mx;
         const dy = a.y - my;
         return dx * dx + dy * dy < 20 * 20;
       });
-
       if (hit) {
         setHoveredAgent(hit);
         setTooltipPos({ x: e.clientX - rect.left + 16, y: e.clientY - rect.top - 10 });
@@ -390,7 +626,14 @@ export default function FleetVisualizationPage() {
 
   return (
     <div className="relative flex min-w-0 flex-1 flex-col px-3 sm:px-6 pt-2 sm:pt-4">
-      {/* Header */}
+      <div
+        ref={liveRegionRef}
+        role="status"
+        aria-live="polite"
+        aria-atomic="true"
+        className="sr-only"
+      />
+
       <div className="mb-4 flex items-center justify-between gap-4">
         <div>
           <h1 className="font-mondwest text-display text-[0.75rem] uppercase tracking-[0.18em] text-foreground">
@@ -401,6 +644,15 @@ export default function FleetVisualizationPage() {
           </p>
         </div>
         <div className="flex items-center gap-2">
+          <Button
+            ghost
+            size="icon"
+            className="h-7 w-7"
+            aria-label={paused ? "Resume animation" : "Pause animation"}
+            onClick={() => setPaused((p) => !p)}
+          >
+            {paused ? <Play className="h-3.5 w-3.5" /> : <Pause className="h-3.5 w-3.5" />}
+          </Button>
           <Button
             ghost
             size="icon"
@@ -422,7 +674,6 @@ export default function FleetVisualizationPage() {
         </div>
       </div>
 
-      {/* Canvas */}
       <div className={cn("relative select-none rounded-lg border border-midground/20 bg-background-base/60", fullscreen && "fixed inset-4 z-50")}>
         <canvas
           ref={canvasRef}
@@ -430,9 +681,10 @@ export default function FleetVisualizationPage() {
           style={{ maxWidth: CANVAS_W, margin: "0 auto" }}
           onMouseMove={handleCanvasMouseMove}
           onMouseLeave={handleCanvasMouseLeave}
+          role="img"
+          aria-label={`Fleet map showing ${agents.length} agents across ${WORKSTATIONS.length} workstations`}
         />
 
-        {/* React overlay tooltip */}
         {hoveredAgent && (
           <div
             className="pointer-events-none absolute z-40 min-w-[220px] border border-midground/30 bg-background-base/95 backdrop-blur-sm p-3 shadow-xl"
@@ -466,7 +718,6 @@ export default function FleetVisualizationPage() {
         )}
       </div>
 
-      {/* Legend */}
       <div className="mt-3 flex flex-wrap gap-3 text-[0.6rem] text-text-tertiary">
         <span className="flex items-center gap-1">
           <span className="h-2 w-2 rounded-full bg-blue-400" /> Running
@@ -480,6 +731,16 @@ export default function FleetVisualizationPage() {
         <span className="flex items-center gap-1">
           <span className="h-2 w-2 rounded-full bg-gray-400" /> Stale
         </span>
+        {prefersReducedMotion && (
+          <span className="flex items-center gap-1 text-yellow-400/70">
+            <span className="h-2 w-2 rounded-full bg-yellow-400/50" /> Reduced motion
+          </span>
+        )}
+        {paused && (
+          <span className="flex items-center gap-1 text-yellow-400/70">
+            <span className="h-2 w-2 rounded-full bg-yellow-400/50" /> Paused
+          </span>
+        )}
       </div>
     </div>
   );
