@@ -30,6 +30,7 @@ import {
   Globe,
   Heart,
   KeyRound,
+  Map as MapIcon,
   Menu,
   MessageSquare,
   Package,
@@ -69,6 +70,7 @@ import ConfigPage from "@/pages/ConfigPage";
 import DocsPage from "@/pages/DocsPage";
 import EnvPage from "@/pages/EnvPage";
 import OverviewPage from "@/pages/OverviewPage";
+import FleetVisualizationPage from "@/pages/FleetVisualizationPage";
 import SessionsPage from "@/pages/SessionsPage";
 import LogsPage from "@/pages/LogsPage";
 import AnalyticsPage from "@/pages/AnalyticsPage";
@@ -125,6 +127,7 @@ const CHAT_NAV_ITEM: NavItem = {
 const BUILTIN_ROUTES_CORE: Record<string, ComponentType> = {
   "/": RootRedirect,
   "/overview": OverviewPage,
+  "/fleet-map": FleetVisualizationPage,
   "/sessions": SessionsPage,
   "/analytics": AnalyticsPage,
   "/models": ModelsPage,
@@ -157,6 +160,11 @@ const BUILTIN_NAV_REST: NavItem[] = [
     labelKey: "overview",
     label: "Overview",
     icon: Eye,
+  },
+  {
+    path: "/fleet-map",
+    label: "Fleet Map",
+    icon: MapIcon,
   },
   {
     path: "/sessions",
@@ -219,6 +227,7 @@ const ICON_MAP: Record<string, ComponentType<{ className?: string }>> = {
   Star,
   Code,
   Eye,
+  MapIcon,
 };
 
 function resolveIcon(name: string): ComponentType<{ className?: string }> {
