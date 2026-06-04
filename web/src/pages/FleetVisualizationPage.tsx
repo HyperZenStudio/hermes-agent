@@ -49,12 +49,15 @@ interface AgentSprite {
 }
 
 interface FleetAgent {
-  session_id: string;
-  title: string;
-  model: string;
-  status: string;
+  id?: string;
+  session_id?: string;
+  tip_id?: string;
+  title?: string;
+  model?: string;
+  status?: string;
   current_tool?: string;
-  tool_call_count: number;
+  tool_call_count?: number;
+  cost?: number;
   total_cost?: number;
   estimated_cost_usd?: number;
   actual_cost_usd?: number;
@@ -91,6 +94,13 @@ function toolToWorkstation(tool: string): WorkstationType {
   if (/vision_analyze|video_analyze|analyze|audit/.test(t)) return "analysis";
   if (/image_generate|tts|video_gen|sketch|design/.test(t)) return "media";
   return "idle";
+}
+
+function normalizeAgentStatus(status?: string): AgentSprite["status"] {
+  if (status === "active" || status === "running") return "running";
+  if (status === "ended" || status === "completed") return "completed";
+  if (status === "error" || status === "blocked" || status === "timeout") return "error";
+  return "stale";
 }
 
 function statusToWorkstation(status: string, tool?: string): WorkstationType {
@@ -220,6 +230,27 @@ function simplifyPath(path: { x: number; y: number }[], minDist: number): { x: n
   return simplified;
 }
 
+function workstationDockPoint(id: WorkstationType): { x: number; y: number } {
+  const ws = WORKSTATIONS.find((w) => w.id === id);
+  if (!ws) return { x: 100, y: 100 };
+  const x = ws.x + ws.w / 2;
+  const top = ws.y - GRID * 2;
+  const bottom = ws.y + ws.h + GRID * 2;
+  const y = top >= GRID ? top : Math.min(CANVAS_H - GRID, bottom);
+  return { x, y };
+}
+
+function buildTransitionPath(
+  from: AgentSprite,
+  to: AgentSprite,
+  grid: boolean[][],
+): { x: number; y: number }[] {
+  const fromDock = workstationDockPoint(from.workstationId);
+  const toDock = workstationDockPoint(to.workstationId);
+  const route = astar(fromDock.x, fromDock.y, toDock.x, toDock.y, grid);
+  return [{ x: from.x, y: from.y }, fromDock, ...route.slice(1), { x: to.targetX, y: to.targetY }];
+}
+
 /* ── Main Component ────────────────────────────────────────────── */
 
 export default function FleetVisualizationPage() {
@@ -275,8 +306,11 @@ export default function FleetVisualizationPage() {
       const flat: AgentSprite[] = [];
 
       function walk(node: FleetAgent, depth: number) {
-        const cost = node.actual_cost_usd ?? node.estimated_cost_usd ?? node.total_cost ?? 0;
-        const ws = statusToWorkstation(node.status, node.current_tool);
+        const id = node.session_id ?? node.id ?? node.tip_id ?? `agent-${flat.length}`;
+        const status = normalizeAgentStatus(node.status);
+        const cost = node.cost ?? node.actual_cost_usd ?? node.estimated_cost_usd ?? node.total_cost ?? 0;
+        const currentTool = node.current_tool || (node.tool_call_count ? "delegate_task" : "thinking");
+        const ws = statusToWorkstation(status, currentTool);
         const wsDef = WORKSTATIONS.find((w) => w.id === ws);
         const centerX = wsDef ? wsDef.x + wsDef.w / 2 : 100;
         const centerY = wsDef ? wsDef.y + wsDef.h / 2 : 100;
@@ -287,11 +321,11 @@ export default function FleetVisualizationPage() {
         const targetY = centerY + jitterY;
 
         flat.push({
-          id: node.session_id,
-          title: node.title || node.session_id?.slice(0, 8) || "Agent",
+          id,
+          title: node.title || id.slice(0, 8) || "Agent",
           model: node.model || "?",
-          status: (node.status as AgentSprite["status"]) || "stale",
-          currentTool: node.current_tool || "thinking",
+          status,
+          currentTool,
           workstationId: ws,
           x: targetX,
           y: targetY,
@@ -302,7 +336,7 @@ export default function FleetVisualizationPage() {
           animProgress: 1,
           toolCalls: node.tool_call_count || 0,
           cost,
-          sessionUrl: `/control#fleet:${node.session_id}`,
+          sessionUrl: `/control#fleet:${id}`,
         });
 
         if (node.children) {
@@ -339,7 +373,7 @@ export default function FleetVisualizationPage() {
           if (prevAgent && prevAgent.workstationId !== agent.workstationId) {
             const path = prefersReducedMotion
               ? []
-              : astar(prevAgent.x, prevAgent.y, agent.targetX, agent.targetY, walkableGrid);
+              : buildTransitionPath(prevAgent, agent, walkableGrid);
             return { ...agent, x: prevAgent.x, y: prevAgent.y, path, pathIndex: 0, animProgress: 0 };
           }
           return agent;
