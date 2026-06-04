@@ -67,17 +67,17 @@ interface FleetAgent {
 
 /* ── Constants ─────────────────────────────────────────────────── */
 
-const CANVAS_W = 1100;
-const CANVAS_H = 560;
+const CANVAS_W = 1260;
+const CANVAS_H = 620;
 const GRID = 12;
 const COLS = Math.floor(CANVAS_W / GRID);
 const ROWS = Math.floor(CANVAS_H / GRID);
 const AGENT_SPEED = 0.75;
 const PATH_STEP = GRID;
 
-// Station size
-const WS_W = 160;
-const WS_H = 104;
+// Station size — roomy transit-stop cards
+const WS_W = 190;
+const WS_H = 130;
 
 /* Layout: a transit-map orchestration board with two readable lanes.
  *
@@ -89,9 +89,10 @@ const WS_H = 104;
  */
 
 function layoutStation(id: WorkstationType): Pick<Workstation, "x" | "y" | "w" | "h"> {
-  const row0Y = 155;
-  const row1Y = 355;
-  const cols = [90, 310, 530, 750];
+  const row0Y = 150;
+  const row1Y = 370;
+  // Evenly spaced across the full canvas — 250px between column centers
+  const cols = [135, 385, 635, 885];
   const map: Partial<Record<WorkstationType, { col: number; row: number }>> = {
     research:     { col: 0, row: 0 },
     planning:     { col: 1, row: 0 },
@@ -335,7 +336,7 @@ function drawConnector(
     // Horseshoe: down from source → horizontal below row0 band → up to target.
     // This avoids crossing any station interiors between rows.
     : (() => {
-        const routingY = 302; // halfway between row0 bottom (~259) and row1 top (~355)
+        const routingY = 325; // halfway between row0 bottom (280) and row1 top (370)
         return [
           from,
           { x: from.x, y: routingY },
@@ -610,25 +611,25 @@ export default function FleetVisualizationPage() {
       }
 
       // Zone bands: make the board read like a control-room transit map instead of loose cards.
-      const pipelineBand = ctx.createLinearGradient(90, 140, 910, 265);
+      const pipelineBand = ctx.createLinearGradient(90, 135, 1190, 290);
       pipelineBand.addColorStop(0, "rgba(124,58,237,0.08)");
       pipelineBand.addColorStop(0.5, "rgba(167,139,250,0.06)");
       pipelineBand.addColorStop(1, "rgba(5,150,105,0.08)");
       ctx.fillStyle = pipelineBand;
       ctx.strokeStyle = "rgba(196,181,253,0.10)";
       ctx.beginPath();
-      ctx.roundRect(70, 140, 870, 127, 18);
+      ctx.roundRect(70, 135, 1120, 155, 18);
       ctx.fill();
       ctx.stroke();
 
-      const outcomeBand = ctx.createLinearGradient(90, 340, 910, 467);
+      const outcomeBand = ctx.createLinearGradient(90, 355, 1190, 510);
       outcomeBand.addColorStop(0, "rgba(220,38,38,0.08)");
       outcomeBand.addColorStop(0.5, "rgba(79,70,229,0.06)");
       outcomeBand.addColorStop(1, "rgba(107,114,128,0.08)");
       ctx.fillStyle = outcomeBand;
       ctx.strokeStyle = "rgba(196,181,253,0.09)";
       ctx.beginPath();
-      ctx.roundRect(70, 340, 870, 127, 18);
+      ctx.roundRect(70, 355, 1120, 155, 18);
       ctx.fill();
       ctx.stroke();
 
@@ -643,13 +644,14 @@ export default function FleetVisualizationPage() {
 
       // Lane labels
       ctx.font = "bold 10px 'JetBrains Mono', 'Fira Code', monospace";
-      ctx.fillText("MAIN WORK PIPELINE", 90, 108);
-      ctx.fillText("OUTCOMES & SPECIALIZED WORK", 90, 312);
+      ctx.fillStyle = prefersHighContrast ? "rgba(255,255,255,0.86)" : "rgba(214,198,255,0.78)";
+      ctx.fillText("MAIN WORK PIPELINE", 90, 103);
+      ctx.fillText("OUTCOMES & SPECIALIZED WORK", 90, 310);
 
       // Lane dividers
       ctx.fillStyle = prefersHighContrast ? "rgba(255,255,255,0.16)" : "rgba(214,198,255,0.08)";
-      ctx.fillRect(90, 123, 820, 2);
-      ctx.fillRect(90, 327, 820, 2);
+      ctx.fillRect(90, 118, 1080, 2);
+      ctx.fillRect(90, 335, 1080, 2);
 
       // Draw connectors before stations (behind station boxes)
       const wsById = new Map(WORKSTATIONS.map((ws) => [ws.id, ws]));
@@ -672,16 +674,16 @@ export default function FleetVisualizationPage() {
         ctx.fillRect(ws.x + 1, ws.y + 1, ws.w - 2, 30);
 
         ctx.fillStyle = prefersHighContrast ? "#ffffff" : ws.color + "DD";
-        ctx.font = "bold 10px 'JetBrains Mono', 'Fira Code', monospace";
+        ctx.font = "bold 11px 'JetBrains Mono', 'Fira Code', monospace";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         ctx.fillText(ws.label, ws.x + ws.w / 2, ws.y + 18);
 
-        ctx.font = "18px sans-serif";
-        ctx.fillText(ws.emoji, ws.x + ws.w / 2, ws.y + ws.h - 48);
+        ctx.font = "22px sans-serif";
+        ctx.fillText(ws.emoji, ws.x + ws.w / 2, ws.y + ws.h - 56);
         ctx.font = "9px 'JetBrains Mono', 'Fira Code', monospace";
         ctx.fillStyle = prefersHighContrast ? "rgba(255,255,255,0.74)" : "rgba(214,198,255,0.56)";
-        ctx.fillText(ws.caption, ws.x + ws.w / 2, ws.y + ws.h - 18);
+        ctx.fillText(ws.caption, ws.x + ws.w / 2, ws.y + ws.h - 22);
       }
 
       const frameAgents = agentsRef.current;
@@ -802,13 +804,13 @@ export default function FleetVisualizationPage() {
         ctx.fillStyle = ws.color + (prefersHighContrast ? "22" : "18");
         ctx.fillRect(ws.x + 1, ws.y + 1, ws.w - 2, 30);
         ctx.fillStyle = prefersHighContrast ? "#ffffff" : ws.color + "EE";
-        ctx.font = "bold 10px 'JetBrains Mono', 'Fira Code', monospace";
+        ctx.font = "bold 11px 'JetBrains Mono', 'Fira Code', monospace";
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
         ctx.fillText(ws.label, ws.x + ws.w / 2, ws.y + 18);
         ctx.font = "9px 'JetBrains Mono', 'Fira Code', monospace";
         ctx.fillStyle = prefersHighContrast ? "rgba(255,255,255,0.78)" : "rgba(214,198,255,0.64)";
-        ctx.fillText(ws.caption, ws.x + ws.w / 2, ws.y + ws.h - 18);
+        ctx.fillText(ws.caption, ws.x + ws.w / 2, ws.y + ws.h - 22);
 
         if (count > 0) {
           const bx = ws.x + ws.w - 8;
