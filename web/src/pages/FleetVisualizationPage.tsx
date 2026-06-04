@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback, useRef, useMemo } from "react";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { fetchJSON } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { Button } from "@nous-research/ui/ui/components/button";
@@ -223,6 +223,7 @@ function simplifyPath(path: { x: number; y: number }[], minDist: number): { x: n
 /* ── Main Component ────────────────────────────────────────────── */
 
 export default function FleetVisualizationPage() {
+  const navigate = useNavigate();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [loading, setLoading] = useState(true);
   const [agents, setAgents] = useState<AgentSprite[]>([]);
@@ -578,19 +579,25 @@ export default function FleetVisualizationPage() {
 
   /* ── Hover detection ─────────────────────────────────────────── */
 
+  const getAgentAtPoint = useCallback((clientX: number, clientY: number) => {
+    const rect = canvasRef.current?.getBoundingClientRect();
+    if (!rect) return null;
+    const scaleX = CANVAS_W / rect.width;
+    const scaleY = CANVAS_H / rect.height;
+    const mx = (clientX - rect.left) * scaleX;
+    const my = (clientY - rect.top) * scaleY;
+    return agentsRef.current.find((a) => {
+      const dx = a.x - mx;
+      const dy = a.y - my;
+      return dx * dx + dy * dy < 20 * 20;
+    }) ?? null;
+  }, []);
+
   const handleCanvasMouseMove = useCallback(
     (e: React.MouseEvent<HTMLCanvasElement>) => {
       const rect = canvasRef.current?.getBoundingClientRect();
       if (!rect) return;
-      const scaleX = CANVAS_W / rect.width;
-      const scaleY = CANVAS_H / rect.height;
-      const mx = (e.clientX - rect.left) * scaleX;
-      const my = (e.clientY - rect.top) * scaleY;
-      const hit = agentsRef.current.find((a) => {
-        const dx = a.x - mx;
-        const dy = a.y - my;
-        return dx * dx + dy * dy < 20 * 20;
-      });
+      const hit = getAgentAtPoint(e.clientX, e.clientY);
       if (hit) {
         setHoveredAgent(hit);
         setTooltipPos({ x: e.clientX - rect.left + 16, y: e.clientY - rect.top - 10 });
@@ -598,8 +605,22 @@ export default function FleetVisualizationPage() {
         setHoveredAgent(null);
       }
     },
-    [],
+    [getAgentAtPoint],
   );
+
+  const handleCanvasClick = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
+    const hit = getAgentAtPoint(e.clientX, e.clientY);
+    if (hit) {
+      navigate(hit.sessionUrl);
+    }
+  }, [getAgentAtPoint, navigate]);
+
+  const handleCanvasKeyDown = useCallback((e: React.KeyboardEvent<HTMLCanvasElement>) => {
+    if ((e.key === "Enter" || e.key === " ") && hoveredAgent) {
+      e.preventDefault();
+      navigate(hoveredAgent.sessionUrl);
+    }
+  }, [hoveredAgent, navigate]);
 
   const handleCanvasMouseLeave = useCallback(() => setHoveredAgent(null), []);
 
@@ -682,6 +703,9 @@ export default function FleetVisualizationPage() {
           style={{ maxWidth: `${CANVAS_W}px` }}
           onMouseMove={handleCanvasMouseMove}
           onMouseLeave={handleCanvasMouseLeave}
+          onClick={handleCanvasClick}
+          onKeyDown={handleCanvasKeyDown}
+          tabIndex={0}
           role="img"
           aria-label={`Fleet map showing ${agents.length} agents across ${WORKSTATIONS.length} workstations`}
         />
