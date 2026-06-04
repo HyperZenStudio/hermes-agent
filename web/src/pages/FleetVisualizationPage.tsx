@@ -226,6 +226,7 @@ export default function FleetVisualizationPage() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [loading, setLoading] = useState(true);
   const [agents, setAgents] = useState<AgentSprite[]>([]);
+  const agentsRef = useRef<AgentSprite[]>([]);
   const [hoveredAgent, setHoveredAgent] = useState<AgentSprite | null>(null);
   const [tooltipPos, setTooltipPos] = useState({ x: 0, y: 0 });
   const animFrame = useRef(0);
@@ -235,9 +236,23 @@ export default function FleetVisualizationPage() {
   const liveRegionRef = useRef<HTMLDivElement>(null);
   const prevAgentSummary = useRef("");
 
-  const prefersReducedMotion = useMemo(() => {
-    if (typeof window === "undefined") return false;
-    return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
+  const [prefersHighContrast, setPrefersHighContrast] = useState(false);
+
+  useEffect(() => {
+    const reducedQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const contrastQuery = window.matchMedia("(prefers-contrast: more)");
+    const syncMediaPreferences = () => {
+      setPrefersReducedMotion(reducedQuery.matches);
+      setPrefersHighContrast(contrastQuery.matches);
+    };
+    syncMediaPreferences();
+    reducedQuery.addEventListener("change", syncMediaPreferences);
+    contrastQuery.addEventListener("change", syncMediaPreferences);
+    return () => {
+      reducedQuery.removeEventListener("change", syncMediaPreferences);
+      contrastQuery.removeEventListener("change", syncMediaPreferences);
+    };
   }, []);
 
   const walkableGrid = useMemo(() => buildWalkableGrid(), []);
@@ -300,9 +315,9 @@ export default function FleetVisualizationPage() {
         walk(tree, 0);
       }
 
-      setAgents((prev) => {
-        const prevMap = new Map(prev.map((a) => [a.id, a]));
-        return flat.map((agent) => {
+      setAgents(() => {
+        const prevMap = new Map(agentsRef.current.map((a) => [a.id, a]));
+        const nextAgents = flat.map((agent) => {
           const prevAgent = prevMap.get(agent.id);
           if (
             prevAgent &&
@@ -328,6 +343,8 @@ export default function FleetVisualizationPage() {
           }
           return agent;
         });
+        agentsRef.current = nextAgents;
+        return nextAgents;
       });
 
       setLoading(false);
@@ -354,8 +371,9 @@ export default function FleetVisualizationPage() {
     const dpr = window.devicePixelRatio || 1;
     canvas.width = CANVAS_W * dpr;
     canvas.height = CANVAS_H * dpr;
-    canvas.style.width = `${CANVAS_W}px`;
-    canvas.style.height = `${CANVAS_H}px`;
+    canvas.style.width = "100%";
+    canvas.style.maxWidth = `${CANVAS_W}px`;
+    canvas.style.height = "auto";
     ctx.scale(dpr, dpr);
 
     let lastTime = performance.now();
@@ -384,15 +402,15 @@ export default function FleetVisualizationPage() {
       }
 
       for (const ws of WORKSTATIONS) {
-        ctx.fillStyle = ws.color + "15";
-        ctx.strokeStyle = ws.color + "40";
-        ctx.lineWidth = 1;
+        ctx.fillStyle = ws.color + (prefersHighContrast ? "26" : "15");
+        ctx.strokeStyle = ws.color + (prefersHighContrast ? "AA" : "40");
+        ctx.lineWidth = prefersHighContrast ? 2 : 1;
         ctx.beginPath();
         ctx.roundRect(ws.x, ws.y, ws.w, ws.h, 8);
         ctx.fill();
         ctx.stroke();
 
-        ctx.fillStyle = ws.color + "CC";
+        ctx.fillStyle = prefersHighContrast ? "#ffffff" : ws.color + "CC";
         ctx.font = "bold 11px 'JetBrains Mono', 'Fira Code', monospace";
         ctx.textAlign = "center";
         ctx.fillText(ws.label, ws.x + ws.w / 2, ws.y + ws.h / 2 - 6);
@@ -410,8 +428,8 @@ export default function FleetVisualizationPage() {
         ["communication", "analysis"],
         ["analysis", "media"],
       ];
-      ctx.strokeStyle = "rgba(255,255,255,0.05)";
-      ctx.lineWidth = 1;
+      ctx.strokeStyle = prefersHighContrast ? "rgba(255,255,255,0.28)" : "rgba(255,255,255,0.05)";
+      ctx.lineWidth = prefersHighContrast ? 1.5 : 1;
       ctx.setLineDash([4, 8]);
       for (const [a, b] of pathPairs) {
         const wa = WORKSTATIONS.find((w) => w.id === a);
@@ -424,8 +442,10 @@ export default function FleetVisualizationPage() {
       }
       ctx.setLineDash([]);
 
+      const frameAgents = agentsRef.current;
+
       for (const ws of WORKSTATIONS) {
-        const count = agents.filter((a) => a.workstationId === ws.id).length;
+        const count = frameAgents.filter((a) => a.workstationId === ws.id).length;
         if (count === 0) continue;
         const bx = ws.x + ws.w - 8;
         const by = ws.y + 8;
@@ -443,9 +463,7 @@ export default function FleetVisualizationPage() {
       const iconSize = 12;
       const speed = prefersReducedMotion ? Infinity : AGENT_SPEED * (dt / 16.667);
 
-      const agentPositions = agents.map((a) => ({ ...a }));
-
-      for (const agent of agentPositions) {
+      for (const agent of frameAgents) {
         if (!paused && agent.path.length > 0 && agent.pathIndex < agent.path.length) {
           const waypoint = agent.path[agent.pathIndex];
           const dx = waypoint.x - agent.x;
@@ -512,8 +530,8 @@ export default function FleetVisualizationPage() {
         ctx.arc(agent.x, agent.y, iconSize, 0, Math.PI * 2);
         ctx.fill();
 
-        ctx.strokeStyle = "#fff";
-        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = prefersHighContrast ? "#000000" : "#fff";
+        ctx.lineWidth = prefersHighContrast ? 2.5 : 1.5;
         ctx.beginPath();
         ctx.arc(agent.x, agent.y, iconSize + 2, 0, Math.PI * 2);
         ctx.stroke();
@@ -530,29 +548,12 @@ export default function FleetVisualizationPage() {
         ctx.globalAlpha = 1;
       }
 
-      if (animFrame.current % 3 === 0) {
-        setAgents((prev) =>
-          prev.map((a, i) => {
-            const updated = agentPositions[i];
-            if (!updated) return a;
-            return {
-              ...a,
-              x: updated.x,
-              y: updated.y,
-              path: updated.path,
-              pathIndex: updated.pathIndex,
-              animProgress: updated.animProgress,
-            };
-          }),
-        );
-      }
-
       animFrame.current = requestAnimationFrame(draw);
     }
 
     draw();
     return () => cancelAnimationFrame(animFrame.current);
-  }, [agents, paused, prefersReducedMotion]);
+  }, [paused, prefersReducedMotion, prefersHighContrast]);
 
   /* ── Screen reader announcements ─────────────────────────────── */
 
@@ -585,7 +586,7 @@ export default function FleetVisualizationPage() {
       const scaleY = CANVAS_H / rect.height;
       const mx = (e.clientX - rect.left) * scaleX;
       const my = (e.clientY - rect.top) * scaleY;
-      const hit = agents.find((a) => {
+      const hit = agentsRef.current.find((a) => {
         const dx = a.x - mx;
         const dy = a.y - my;
         return dx * dx + dy * dy < 20 * 20;
@@ -597,7 +598,7 @@ export default function FleetVisualizationPage() {
         setHoveredAgent(null);
       }
     },
-    [agents],
+    [],
   );
 
   const handleCanvasMouseLeave = useCallback(() => setHoveredAgent(null), []);
@@ -674,11 +675,11 @@ export default function FleetVisualizationPage() {
         </div>
       </div>
 
-      <div className={cn("relative select-none rounded-lg border border-midground/20 bg-background-base/60", fullscreen && "fixed inset-4 z-50")}>
+      <div className={cn("relative select-none overflow-auto rounded-lg border border-midground/20 bg-background-base/60 p-2 sm:p-4", fullscreen && "fixed inset-4 z-50")}>
         <canvas
           ref={canvasRef}
-          className="w-full h-auto cursor-crosshair"
-          style={{ maxWidth: CANVAS_W, margin: "0 auto" }}
+          className="mx-auto h-auto w-full cursor-crosshair"
+          style={{ maxWidth: `${CANVAS_W}px` }}
           onMouseMove={handleCanvasMouseMove}
           onMouseLeave={handleCanvasMouseLeave}
           role="img"
@@ -734,6 +735,11 @@ export default function FleetVisualizationPage() {
         {prefersReducedMotion && (
           <span className="flex items-center gap-1 text-yellow-400/70">
             <span className="h-2 w-2 rounded-full bg-yellow-400/50" /> Reduced motion
+          </span>
+        )}
+        {prefersHighContrast && (
+          <span className="flex items-center gap-1 text-cyan-300/80">
+            <span className="h-2 w-2 rounded-full border border-white bg-cyan-300/70" /> High contrast
           </span>
         )}
         {paused && (
