@@ -121,9 +121,13 @@ export default function FleetVisualizationPage() {
 
   const loadFleet = useCallback(async () => {
     try {
-      const trees = await fetchJSON<FleetAgent[]>(
+      const raw = await fetchJSON<unknown>(
         "/api/plugins/mission-control/fleet/tree",
       );
+      // The fleet/tree endpoint returns { orchestrations: [...], scanned: N, ... }
+      const trees: FleetAgent[] = Array.isArray(raw)
+        ? raw
+        : (raw as { orchestrations?: FleetAgent[] })?.orchestrations ?? [];
       if (!trees?.length) {
         setAgents([]);
         setLoading(false);
