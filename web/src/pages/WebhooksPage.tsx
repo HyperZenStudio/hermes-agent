@@ -350,7 +350,7 @@ export default function WebhooksPage() {
                   <Label htmlFor="webhook-prompt">Prompt</Label>
                   <textarea
                     id="webhook-prompt"
-                    className="flex min-h-[80px] w-full border border-border bg-background/40 px-3 py-2 text-sm font-courier shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-foreground/30 focus-visible:border-foreground/25"
+                    className="flex min-h-[80px] w-full border border-border bg-background/40 px-3 py-2 text-sm font-courier shadow-sm placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-midground focus-visible:border-foreground/25"
                     placeholder="Instructions for the agent when this webhook fires (optional)"
                     value={prompt}
                     onChange={(e) => setPrompt(e.target.value)}

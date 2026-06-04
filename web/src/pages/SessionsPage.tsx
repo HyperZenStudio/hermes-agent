@@ -424,6 +424,10 @@ function SessionRow({
       <div
         className="flex cursor-pointer items-start gap-3 p-3 transition-colors hover:bg-secondary/30"
         onClick={onToggle}
+        onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); onToggle(); } }}
+        role="button"
+        tabIndex={0}
+        aria-expanded={isExpanded}
       >
         <span className="flex shrink-0 items-center pt-0.5">
           <Checkbox

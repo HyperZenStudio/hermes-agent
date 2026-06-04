@@ -179,7 +179,7 @@ code { font-size: 0.875rem; }
   --color-destructive: #fb2c36;
   --color-destructive-foreground: #ffffff;
   --color-success: #4ade80;
-  --color-warning: #ffbd38;
+  --color-warning: #f59e0b;
   --color-border: color-mix(in srgb, var(--midground-base) 15%, transparent);
   --color-input: color-mix(in srgb, var(--midground-base) 15%, transparent);
   --color-ring: var(--midground);
