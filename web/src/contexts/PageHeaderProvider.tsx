@@ -4,6 +4,7 @@ import { PageHeaderContext } from "./page-header-context";
 import { resolvePageTitle } from "@/lib/resolve-page-title";
 import { cn } from "@/lib/utils";
 import { useI18n } from "@/i18n";
+import { useDocumentTitle } from "@/hooks/useDocumentTitle";
 
 export function PageHeaderProvider({
   children,
@@ -33,6 +34,10 @@ export function PageHeaderProvider({
     [pathname, t, pluginTabs],
   );
   const displayTitle = titleOverride ?? defaultTitle;
+
+  // Sync <title> with the resolved page heading so every route updates the
+  // browser tab automatically — no per-page boilerplate needed.
+  useDocumentTitle(displayTitle ?? "");
 
   const isChatRoute = pathname === "/chat" || pathname === "/chat/";
   /** Env jump-nav is wide — stack below title on small screens so KEYS stays readable. */

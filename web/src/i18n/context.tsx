@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useCallback, type ReactNode } from "react";
+import { createContext, useContext, useState, useCallback, useEffect, type ReactNode } from "react";
 import type { Locale, Translations } from "./types";
 import { en } from "./en";
 import { zh } from "./zh";
@@ -104,6 +104,12 @@ export function I18nProvider({ children }: { children: ReactNode }) {
       // ignore
     }
   }, []);
+
+  // Keep <html lang> in sync with the active locale so assistive
+  // technology picks up the correct voice / pronunciation profile.
+  useEffect(() => {
+    document.documentElement.lang = locale;
+  }, [locale]);
 
   const value: I18nContextValue = {
     locale,

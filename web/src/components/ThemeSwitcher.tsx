@@ -156,8 +156,40 @@ function ThemeSwitcherOptions({
   setTheme,
   themeName,
 }: ThemeSwitcherOptionsProps) {
+  const listRef = useRef<HTMLDivElement>(null);
+
+  // Keyboard nav: ArrowUp/Down/Home/End move focus between options
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el) return;
+    const handler = (e: KeyboardEvent) => {
+      const options = Array.from(
+        el.querySelectorAll<HTMLElement>('[role="option"]'),
+      );
+      if (options.length === 0) return;
+      const idx = options.indexOf(document.activeElement as HTMLElement);
+      let next: number | undefined;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        next =
+          e.key === "ArrowDown"
+            ? idx < 0 ? 0 : (idx + 1) % options.length
+            : idx < 0 ? options.length - 1 : (idx - 1 + options.length) % options.length;
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        next = 0;
+      } else if (e.key === "End") {
+        e.preventDefault();
+        next = options.length - 1;
+      }
+      if (next !== undefined) options[next]?.focus();
+    };
+    el.addEventListener("keydown", handler);
+    return () => el.removeEventListener("keydown", handler);
+  }, []);
+
   return (
-    <>
+    <div ref={listRef}>
       {availableThemes.map((th) => {
         const isActive = th.name === themeName;
         const paletteTheme = BUILTIN_THEMES[th.name] ?? th.definition;
@@ -172,7 +204,15 @@ function ThemeSwitcherOptions({
               setTheme(th.name);
               close();
             }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.preventDefault();
+                setTheme(th.name);
+                close();
+              }
+            }}
             role="option"
+            tabIndex={0}
           >
             {paletteTheme ? (
               <ThemeSwatch theme={paletteTheme} />
@@ -203,7 +243,7 @@ function ThemeSwitcherOptions({
           </ListItem>
         );
       })}
-    </>
+    </div>
   );
 }
 

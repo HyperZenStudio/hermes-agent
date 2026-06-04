@@ -141,8 +141,40 @@ function LanguageSwitcherOptions({
   setLocale,
   setOpen,
 }: LanguageSwitcherOptionsProps) {
+  const listRef = useRef<HTMLDivElement>(null);
+
+  // Keyboard nav: ArrowUp/Down/Home/End move focus between options
+  useEffect(() => {
+    const el = listRef.current;
+    if (!el) return;
+    const handler = (e: KeyboardEvent) => {
+      const options = Array.from(
+        el.querySelectorAll<HTMLElement>('[role="option"]'),
+      );
+      if (options.length === 0) return;
+      const idx = options.indexOf(document.activeElement as HTMLElement);
+      let next: number | undefined;
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        next =
+          e.key === "ArrowDown"
+            ? idx < 0 ? 0 : (idx + 1) % options.length
+            : idx < 0 ? options.length - 1 : (idx - 1 + options.length) % options.length;
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        next = 0;
+      } else if (e.key === "End") {
+        e.preventDefault();
+        next = options.length - 1;
+      }
+      if (next !== undefined) options[next]?.focus();
+    };
+    el.addEventListener("keydown", handler);
+    return () => el.removeEventListener("keydown", handler);
+  }, []);
+
   return (
-    <>
+    <div ref={listRef}>
       {allLocales.map(([code, meta]) => {
         const selected = code === locale;
 
@@ -153,6 +185,7 @@ function LanguageSwitcherOptions({
               "w-full text-left px-3 py-1.5 flex items-center gap-2 cursor-pointer",
               "font-mondwest text-display text-xs tracking-[0.08em]",
               "hover:bg-accent hover:text-accent-foreground transition-colors",
+              "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-midground focus-visible:ring-offset-1",
               selected ? "font-semibold text-foreground" : "text-muted-foreground",
             )}
             key={code}
@@ -169,7 +202,7 @@ function LanguageSwitcherOptions({
           </button>
         );
       })}
-    </>
+    </div>
   );
 }
 
