@@ -67,23 +67,8 @@ interface FleetAgent {
 
 /* ── Constants ─────────────────────────────────────────────────── */
 
-function makeStations(): Workstation[] {
-  return [
-    { id: "research", label: "Intake / Research", caption: "Search, files, context", emoji: "📚", ...layoutStation("research"), color: "#7c3aed" },
-    { id: "planning", label: "Plan / Delegate", caption: "Tasks and orchestration", emoji: "🗺", ...layoutStation("planning"), color: "#d97706" },
-    { id: "code", label: "Build / Tools", caption: "Terminal, patch, code", emoji: "⚡", ...layoutStation("code"), color: "#0891b2" },
-    { id: "analysis", label: "Review / Analyze", caption: "Audit and verify", emoji: "🔬", ...layoutStation("analysis"), color: "#059669" },
-    { id: "communication", label: "Comms Hub", caption: "Messages and handoff", emoji: "📡", ...layoutStation("communication"), color: "#4f46e5" },
-    { id: "media", label: "Media Studio", caption: "Visual/audio assets", emoji: "🎨", ...layoutStation("media"), color: "#db2777" },
-    { id: "idle", label: "Completed / Idle", caption: "Finished sessions", emoji: "✓", ...layoutStation("idle"), color: "#6b7280" },
-    { id: "error", label: "Needs Attention", caption: "Errors, blocked, timeout", emoji: "!", ...layoutStation("error"), color: "#dc2626" },
-  ];
-}
-
-const WORKSTATIONS: Workstation[] = makeStations();
-
 const CANVAS_W = 1100;
-const CANVAS_H = 850;
+const CANVAS_H = 560;
 const GRID = 12;
 const COLS = Math.floor(CANVAS_W / GRID);
 const ROWS = Math.floor(CANVAS_H / GRID);
@@ -92,23 +77,20 @@ const PATH_STEP = GRID;
 
 // Station size
 const WS_W = 160;
-const WS_H = 130;
+const WS_H = 104;
 
-/* Layout: spread stations across a roomy canvas with a pipeline + outcomes arrangement
+/* Layout: a transit-map orchestration board with two readable lanes.
  *
  * TOP ROW (the main work pipeline, left → right):
- *  Research  ------>  Planning  ------>  Code  ------>  Analysis
+ *  Research  ======>  Planning  ======>  Code  ======>  Analysis
  *
  * BOTTOM ROW (outcomes / specialized work):
  *  Error    Communication    Media    Completed/Idle
- *
- * Spacing: stations centered on columns at 90, 310, 530, 750
- * Rows at 200 and 580
  */
 
 function layoutStation(id: WorkstationType): Pick<Workstation, "x" | "y" | "w" | "h"> {
-  const row0Y = 200;
-  const row1Y = 580;
+  const row0Y = 155;
+  const row1Y = 355;
   const cols = [90, 310, 530, 750];
   const map: Partial<Record<WorkstationType, { col: number; row: number }>> = {
     research:     { col: 0, row: 0 },
@@ -128,6 +110,21 @@ function layoutStation(id: WorkstationType): Pick<Workstation, "x" | "y" | "w" |
     h: WS_H,
   };
 }
+
+function makeStations(): Workstation[] {
+  return [
+    { id: "research", label: "Intake / Research", caption: "Search, files, context", emoji: "📚", ...layoutStation("research"), color: "#7c3aed" },
+    { id: "planning", label: "Plan / Delegate", caption: "Tasks and orchestration", emoji: "🗺", ...layoutStation("planning"), color: "#d97706" },
+    { id: "code", label: "Build / Tools", caption: "Terminal, patch, code", emoji: "⚡", ...layoutStation("code"), color: "#0891b2" },
+    { id: "analysis", label: "Review / Analyze", caption: "Audit and verify", emoji: "🔬", ...layoutStation("analysis"), color: "#059669" },
+    { id: "communication", label: "Comms Hub", caption: "Messages and handoff", emoji: "📡", ...layoutStation("communication"), color: "#4f46e5" },
+    { id: "media", label: "Media Studio", caption: "Visual/audio assets", emoji: "🎨", ...layoutStation("media"), color: "#db2777" },
+    { id: "idle", label: "Completed / Idle", caption: "Finished sessions", emoji: "✓", ...layoutStation("idle"), color: "#6b7280" },
+    { id: "error", label: "Needs Attention", caption: "Errors, blocked, timeout", emoji: "!", ...layoutStation("error"), color: "#dc2626" },
+  ];
+}
+
+const WORKSTATIONS: Workstation[] = makeStations();
 
 function toolToWorkstation(tool: string): WorkstationType {
   const t = (tool || "").toLowerCase();
@@ -322,75 +319,96 @@ function drawConnector(
   toWs: Workstation,
   label: string,
   variant: "pipeline" | "flow",
+  now: number,
+  prefersReducedMotion: boolean,
 ) {
-  const from = { x: fromWs.x + fromWs.w, y: fromWs.y + fromWs.h / 2 };
-  const to = { x: toWs.x, y: toWs.y + toWs.h / 2 };
+  const isPipeline = variant === "pipeline";
+  const from = isPipeline
+    ? { x: fromWs.x + fromWs.w + 8, y: fromWs.y + fromWs.h / 2 }
+    : { x: fromWs.x + fromWs.w / 2, y: fromWs.y + fromWs.h + 8 };
+  const to = isPipeline
+    ? { x: toWs.x - 8, y: toWs.y + toWs.h / 2 }
+    : { x: toWs.x + toWs.w / 2, y: toWs.y - 8 };
   const midX = (from.x + to.x) / 2;
+  const points = isPipeline
+    ? [from, { x: midX, y: from.y }, { x: midX, y: to.y }, to]
+    : [from, { x: from.x, y: from.y + 42 }, { x: to.x, y: to.y - 42 }, to];
 
   ctx.save();
 
-  if (variant === "pipeline") {
-    // Thick, solid path with gradient
-    const gradient = ctx.createLinearGradient(from.x, from.y, to.x, to.y);
-    gradient.addColorStop(0, fromWs.color + "50");
-    gradient.addColorStop(0.5, "#6366f1" + "50");
-    gradient.addColorStop(1, toWs.color + "50");
+  const gradient = ctx.createLinearGradient(from.x, from.y, to.x, to.y);
+  gradient.addColorStop(0, fromWs.color + (isPipeline ? "88" : "48"));
+  gradient.addColorStop(0.48, "#a78bfa" + (isPipeline ? "88" : "42"));
+  gradient.addColorStop(1, toWs.color + (isPipeline ? "88" : "48"));
 
-    ctx.strokeStyle = gradient;
-    ctx.lineWidth = 3;
-    ctx.setLineDash([]);
-    ctx.beginPath();
-    ctx.moveTo(from.x + 4, from.y);
-    // Rounded path through midpoint
-    ctx.lineTo(midX, from.y);
-    ctx.lineTo(midX, to.y);
-    ctx.lineTo(to.x - 4, to.y);
-    ctx.stroke();
+  // Outer glow track.
+  ctx.strokeStyle = gradient;
+  ctx.lineWidth = isPipeline ? 12 : 7;
+  ctx.globalAlpha = isPipeline ? 0.22 : 0.13;
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.beginPath();
+  ctx.moveTo(points[0].x, points[0].y);
+  for (const point of points.slice(1)) ctx.lineTo(point.x, point.y);
+  ctx.stroke();
 
-    // Arrow head
-    const arrowAngle = Math.atan2(to.y - (midX === to.x ? from.y : to.y), to.x - midX);
-    const ax = to.x - 6;
-    const ay = to.y;
-    ctx.fillStyle = toWs.color + "88";
+  // Inner rail.
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = gradient;
+  ctx.lineWidth = isPipeline ? 3.4 : 1.8;
+  ctx.setLineDash(isPipeline ? [] : [8, 8]);
+  ctx.beginPath();
+  ctx.moveTo(points[0].x, points[0].y);
+  for (const point of points.slice(1)) ctx.lineTo(point.x, point.y);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  // Direction arrow.
+  const prev = points[points.length - 2];
+  const angle = Math.atan2(to.y - prev.y, to.x - prev.x);
+  ctx.fillStyle = toWs.color + "CC";
+  ctx.beginPath();
+  ctx.moveTo(to.x, to.y);
+  ctx.lineTo(to.x - 12 * Math.cos(angle - Math.PI / 6), to.y - 12 * Math.sin(angle - Math.PI / 6));
+  ctx.lineTo(to.x - 12 * Math.cos(angle + Math.PI / 6), to.y - 12 * Math.sin(angle + Math.PI / 6));
+  ctx.closePath();
+  ctx.fill();
+
+  // Moving signal packet: the signature moment, skipped for reduced motion.
+  if (!prefersReducedMotion) {
+    const phase = ((now / (isPipeline ? 1700 : 2400)) + (label.length * 0.071)) % 1;
+    const segment = Math.min(points.length - 2, Math.floor(phase * (points.length - 1)));
+    const local = phase * (points.length - 1) - segment;
+    const a = points[segment];
+    const b = points[segment + 1];
+    const px = a.x + (b.x - a.x) * local;
+    const py = a.y + (b.y - a.y) * local;
+    const pulse = ctx.createRadialGradient(px, py, 0, px, py, isPipeline ? 13 : 9);
+    pulse.addColorStop(0, "rgba(255,255,255,0.95)");
+    pulse.addColorStop(0.42, toWs.color + "D9");
+    pulse.addColorStop(1, "transparent");
+    ctx.fillStyle = pulse;
     ctx.beginPath();
-    ctx.moveTo(ax, ay);
-    ctx.lineTo(ax - 10 * Math.cos(arrowAngle - Math.PI / 7), ay - 10 * Math.sin(arrowAngle - Math.PI / 7));
-    ctx.lineTo(ax - 10 * Math.cos(arrowAngle + Math.PI / 7), ay - 10 * Math.sin(arrowAngle + Math.PI / 7));
-    ctx.closePath();
+    ctx.arc(px, py, isPipeline ? 13 : 9, 0, Math.PI * 2);
     ctx.fill();
-
-    // Label on the horizontal section
-    ctx.font = "10px 'JetBrains Mono', 'Fira Code', monospace";
-    ctx.fillStyle = fromWs.color + "BB";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "bottom";
-    ctx.fillText(label, from.x + (midX - from.x) / 2, from.y - 6);
-  } else {
-    // Lighter dashed downward/branching path
-    ctx.strokeStyle = "#6366f1" + "28";
-    ctx.lineWidth = 1.5;
-    ctx.setLineDash([6, 6]);
-    ctx.beginPath();
-    ctx.moveTo(fromWs.x + fromWs.w / 2, fromWs.y + fromWs.h);
-    ctx.lineTo(toWs.x + toWs.w / 2, toWs.y);
-    ctx.stroke();
-    ctx.setLineDash([]);
-
-    // Small dot at target
-    ctx.fillStyle = toWs.color + "55";
-    ctx.beginPath();
-    ctx.arc(toWs.x + toWs.w / 2, toWs.y, 4, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Label
-    const lx = (fromWs.x + fromWs.w / 2 + toWs.x + toWs.w / 2) / 2;
-    const ly = (fromWs.y + fromWs.h + toWs.y) / 2;
-    ctx.font = "9px 'JetBrains Mono', 'Fira Code', monospace";
-    ctx.fillStyle = "#6366f1" + "88";
-    ctx.textAlign = "center";
-    ctx.textBaseline = "top";
-    ctx.fillText(label, lx, ly + 2);
   }
+
+  // Direct edge label on a pill, Graphviz/React Flow style.
+  const labelX = isPipeline ? from.x + (midX - from.x) / 2 : (from.x + to.x) / 2;
+  const labelY = isPipeline ? from.y - 18 : (from.y + to.y) / 2;
+  ctx.font = "bold 9px 'JetBrains Mono', 'Fira Code', monospace";
+  const labelW = ctx.measureText(label).width + 16;
+  ctx.fillStyle = "rgba(10, 8, 24, 0.86)";
+  ctx.strokeStyle = (isPipeline ? fromWs.color : "#a78bfa") + "66";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.roundRect(labelX - labelW / 2, labelY - 9, labelW, 18, 9);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = isPipeline ? fromWs.color + "DD" : "#c4b5fd";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, labelX, labelY);
 
   ctx.restore();
 }
@@ -581,6 +599,29 @@ export default function FleetVisualizationPage() {
         ctx.stroke();
       }
 
+      // Zone bands: make the board read like a control-room transit map instead of loose cards.
+      const pipelineBand = ctx.createLinearGradient(90, 130, 910, 290);
+      pipelineBand.addColorStop(0, "rgba(124,58,237,0.08)");
+      pipelineBand.addColorStop(0.5, "rgba(167,139,250,0.06)");
+      pipelineBand.addColorStop(1, "rgba(5,150,105,0.08)");
+      ctx.fillStyle = pipelineBand;
+      ctx.strokeStyle = "rgba(196,181,253,0.10)";
+      ctx.beginPath();
+      ctx.roundRect(70, 125, 870, 170, 18);
+      ctx.fill();
+      ctx.stroke();
+
+      const outcomeBand = ctx.createLinearGradient(90, 360, 910, 540);
+      outcomeBand.addColorStop(0, "rgba(220,38,38,0.08)");
+      outcomeBand.addColorStop(0.5, "rgba(79,70,229,0.06)");
+      outcomeBand.addColorStop(1, "rgba(107,114,128,0.08)");
+      ctx.fillStyle = outcomeBand;
+      ctx.strokeStyle = "rgba(196,181,253,0.09)";
+      ctx.beginPath();
+      ctx.roundRect(70, 330, 870, 170, 18);
+      ctx.fill();
+      ctx.stroke();
+
       ctx.fillStyle = prefersHighContrast ? "rgba(255,255,255,0.86)" : "rgba(214,198,255,0.78)";
       ctx.font = "bold 13px 'JetBrains Mono', 'Fira Code', monospace";
       ctx.textAlign = "left";
@@ -588,24 +629,24 @@ export default function FleetVisualizationPage() {
       ctx.fillText("Orchestration flow", 90, 28);
       ctx.font = "10px 'JetBrains Mono', 'Fira Code', monospace";
       ctx.fillStyle = prefersHighContrast ? "rgba(255,255,255,0.60)" : "rgba(214,198,255,0.40)";
-      ctx.fillText("Agents cluster by current work phase — click to drill down", 90, 52);
+      ctx.fillText("Neon route board: stations are work phases, glowing packets are handoffs in motion", 90, 52);
 
       // Lane labels
       ctx.font = "bold 10px 'JetBrains Mono', 'Fira Code', monospace";
-      ctx.fillText("MAIN WORK PIPELINE", 90, 130);
-      ctx.fillText("OUTCOMES & SPECIALIZED WORK", 90, 500);
+      ctx.fillText("MAIN WORK PIPELINE", 90, 108);
+      ctx.fillText("OUTCOMES & SPECIALIZED WORK", 90, 315);
 
       // Lane dividers
       ctx.fillStyle = prefersHighContrast ? "rgba(255,255,255,0.16)" : "rgba(214,198,255,0.08)";
-      ctx.fillRect(90, 145, 820, 2);
-      ctx.fillRect(90, 515, 820, 2);
+      ctx.fillRect(90, 123, 820, 2);
+      ctx.fillRect(90, 330, 820, 2);
 
       // Draw connectors before stations (behind station boxes)
       const wsById = new Map(WORKSTATIONS.map((ws) => [ws.id, ws]));
       for (const conn of CONNECTORS) {
         const fromWs = wsById.get(conn.from);
         const toWs = wsById.get(conn.to);
-        if (fromWs && toWs) drawConnector(ctx, fromWs, toWs, conn.label, conn.variant);
+        if (fromWs && toWs) drawConnector(ctx, fromWs, toWs, conn.label, conn.variant, now, prefersReducedMotion);
       }
 
       for (const ws of WORKSTATIONS) {
