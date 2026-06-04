@@ -332,7 +332,17 @@ function drawConnector(
   const midX = (from.x + to.x) / 2;
   const points = isPipeline
     ? [from, { x: midX, y: from.y }, { x: midX, y: to.y }, to]
-    : [from, { x: from.x, y: from.y + 42 }, { x: to.x, y: to.y - 42 }, to];
+    // Horseshoe: down from source → horizontal below row0 band → up to target.
+    // This avoids crossing any station interiors between rows.
+    : (() => {
+        const routingY = 302; // halfway between row0 bottom (~259) and row1 top (~355)
+        return [
+          from,
+          { x: from.x, y: routingY },
+          { x: to.x, y: routingY },
+          to,
+        ];
+      })();
 
   ctx.save();
 
@@ -600,25 +610,25 @@ export default function FleetVisualizationPage() {
       }
 
       // Zone bands: make the board read like a control-room transit map instead of loose cards.
-      const pipelineBand = ctx.createLinearGradient(90, 130, 910, 290);
+      const pipelineBand = ctx.createLinearGradient(90, 140, 910, 265);
       pipelineBand.addColorStop(0, "rgba(124,58,237,0.08)");
       pipelineBand.addColorStop(0.5, "rgba(167,139,250,0.06)");
       pipelineBand.addColorStop(1, "rgba(5,150,105,0.08)");
       ctx.fillStyle = pipelineBand;
       ctx.strokeStyle = "rgba(196,181,253,0.10)";
       ctx.beginPath();
-      ctx.roundRect(70, 125, 870, 170, 18);
+      ctx.roundRect(70, 140, 870, 127, 18);
       ctx.fill();
       ctx.stroke();
 
-      const outcomeBand = ctx.createLinearGradient(90, 360, 910, 540);
+      const outcomeBand = ctx.createLinearGradient(90, 340, 910, 467);
       outcomeBand.addColorStop(0, "rgba(220,38,38,0.08)");
       outcomeBand.addColorStop(0.5, "rgba(79,70,229,0.06)");
       outcomeBand.addColorStop(1, "rgba(107,114,128,0.08)");
       ctx.fillStyle = outcomeBand;
       ctx.strokeStyle = "rgba(196,181,253,0.09)";
       ctx.beginPath();
-      ctx.roundRect(70, 330, 870, 170, 18);
+      ctx.roundRect(70, 340, 870, 127, 18);
       ctx.fill();
       ctx.stroke();
 
@@ -634,12 +644,12 @@ export default function FleetVisualizationPage() {
       // Lane labels
       ctx.font = "bold 10px 'JetBrains Mono', 'Fira Code', monospace";
       ctx.fillText("MAIN WORK PIPELINE", 90, 108);
-      ctx.fillText("OUTCOMES & SPECIALIZED WORK", 90, 315);
+      ctx.fillText("OUTCOMES & SPECIALIZED WORK", 90, 312);
 
       // Lane dividers
       ctx.fillStyle = prefersHighContrast ? "rgba(255,255,255,0.16)" : "rgba(214,198,255,0.08)";
       ctx.fillRect(90, 123, 820, 2);
-      ctx.fillRect(90, 330, 820, 2);
+      ctx.fillRect(90, 327, 820, 2);
 
       // Draw connectors before stations (behind station boxes)
       const wsById = new Map(WORKSTATIONS.map((ws) => [ws.id, ws]));
@@ -776,7 +786,7 @@ export default function FleetVisualizationPage() {
         ctx.stroke();
 
         if (agent.status === "running" && !prefersReducedMotion) {
-          const pulseR = iconSize + 3 + Math.sin(Date.now() / 400) * 2;
+          const pulseR = iconSize + 3 + Math.sin(now / 400) * 2;
           ctx.strokeStyle = color + "40";
           ctx.lineWidth = 1;
           ctx.beginPath();
