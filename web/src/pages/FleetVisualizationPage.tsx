@@ -67,24 +67,67 @@ interface FleetAgent {
 
 /* ── Constants ─────────────────────────────────────────────────── */
 
-const WORKSTATIONS: Workstation[] = [
-  { id: "research", label: "Intake / Research", caption: "Search, files, context", emoji: "📚", x: 44, y: 170, w: 150, h: 112, color: "#7c3aed" },
-  { id: "planning", label: "Plan / Delegate", caption: "Tasks and orchestration", emoji: "🗺", x: 220, y: 170, w: 150, h: 112, color: "#d97706" },
-  { id: "code", label: "Build / Tools", caption: "Terminal, patch, code", emoji: "⚡", x: 396, y: 170, w: 150, h: 112, color: "#0891b2" },
-  { id: "analysis", label: "Review / Analyze", caption: "Audit and verify", emoji: "🔬", x: 572, y: 170, w: 150, h: 112, color: "#059669" },
-  { id: "communication", label: "Comms Hub", caption: "Messages and handoff", emoji: "📡", x: 132, y: 370, w: 150, h: 112, color: "#4f46e5" },
-  { id: "media", label: "Media Studio", caption: "Visual/audio assets", emoji: "🎨", x: 396, y: 370, w: 150, h: 112, color: "#db2777" },
-  { id: "idle", label: "Completed / Idle", caption: "Finished sessions", emoji: "✓", x: 572, y: 370, w: 150, h: 112, color: "#6b7280" },
-  { id: "error", label: "Needs Attention", caption: "Errors, blocked, timeout", emoji: "!", x: 44, y: 370, w: 150, h: 112, color: "#dc2626" },
-];
+function makeStations(): Workstation[] {
+  return [
+    { id: "research", label: "Intake / Research", caption: "Search, files, context", emoji: "📚", ...layoutStation("research"), color: "#7c3aed" },
+    { id: "planning", label: "Plan / Delegate", caption: "Tasks and orchestration", emoji: "🗺", ...layoutStation("planning"), color: "#d97706" },
+    { id: "code", label: "Build / Tools", caption: "Terminal, patch, code", emoji: "⚡", ...layoutStation("code"), color: "#0891b2" },
+    { id: "analysis", label: "Review / Analyze", caption: "Audit and verify", emoji: "🔬", ...layoutStation("analysis"), color: "#059669" },
+    { id: "communication", label: "Comms Hub", caption: "Messages and handoff", emoji: "📡", ...layoutStation("communication"), color: "#4f46e5" },
+    { id: "media", label: "Media Studio", caption: "Visual/audio assets", emoji: "🎨", ...layoutStation("media"), color: "#db2777" },
+    { id: "idle", label: "Completed / Idle", caption: "Finished sessions", emoji: "✓", ...layoutStation("idle"), color: "#6b7280" },
+    { id: "error", label: "Needs Attention", caption: "Errors, blocked, timeout", emoji: "!", ...layoutStation("error"), color: "#dc2626" },
+  ];
+}
 
-const CANVAS_W = 740;
-const CANVAS_H = 640;
-const GRID = 10;
+const WORKSTATIONS: Workstation[] = makeStations();
+
+const CANVAS_W = 1100;
+const CANVAS_H = 850;
+const GRID = 12;
 const COLS = Math.floor(CANVAS_W / GRID);
 const ROWS = Math.floor(CANVAS_H / GRID);
-const AGENT_SPEED = 0.8;
+const AGENT_SPEED = 0.75;
 const PATH_STEP = GRID;
+
+// Station size
+const WS_W = 160;
+const WS_H = 130;
+
+/* Layout: spread stations across a roomy canvas with a pipeline + outcomes arrangement
+ *
+ * TOP ROW (the main work pipeline, left → right):
+ *  Research  ------>  Planning  ------>  Code  ------>  Analysis
+ *
+ * BOTTOM ROW (outcomes / specialized work):
+ *  Error    Communication    Media    Completed/Idle
+ *
+ * Spacing: stations centered on columns at 90, 310, 530, 750
+ * Rows at 200 and 580
+ */
+
+function layoutStation(id: WorkstationType): Pick<Workstation, "x" | "y" | "w" | "h"> {
+  const row0Y = 200;
+  const row1Y = 580;
+  const cols = [90, 310, 530, 750];
+  const map: Partial<Record<WorkstationType, { col: number; row: number }>> = {
+    research:     { col: 0, row: 0 },
+    planning:     { col: 1, row: 0 },
+    code:         { col: 2, row: 0 },
+    analysis:     { col: 3, row: 0 },
+    error:        { col: 0, row: 1 },
+    communication:{ col: 1, row: 1 },
+    media:        { col: 2, row: 1 },
+    idle:         { col: 3, row: 1 },
+  };
+  const config = map[id] ?? { col: 0, row: 0 };
+  return {
+    x: cols[config.col],
+    y: config.row === 0 ? row0Y : row1Y,
+    w: WS_W,
+    h: WS_H,
+  };
+}
 
 function toolToWorkstation(tool: string): WorkstationType {
   const t = (tool || "").toLowerCase();
@@ -252,45 +295,103 @@ function buildTransitionPath(
   return [{ x: from.x, y: from.y }, fromDock, ...route.slice(1), { x: to.targetX, y: to.targetY }];
 }
 
-function drawFlowArrow(
+/* ── Path Connectors ─────────────────────────────────────────────── */
+
+interface Connector {
+  from: WorkstationType;
+  to: WorkstationType;
+  label: string;
+  variant: "pipeline" | "flow";
+}
+
+const CONNECTORS: Connector[] = [
+  // Main pipeline (thick continuous paths)
+  { from: "research", to: "planning", label: "scope", variant: "pipeline" },
+  { from: "planning", to: "code", label: "build", variant: "pipeline" },
+  { from: "code", to: "analysis", label: "verify", variant: "pipeline" },
+  // Downward flows into outcomes / specialized
+  { from: "planning", to: "communication", label: "delegate", variant: "flow" },
+  { from: "code", to: "media", label: "assets", variant: "flow" },
+  { from: "analysis", to: "idle", label: "complete", variant: "flow" },
+  { from: "planning", to: "error", label: "blocked", variant: "flow" },
+];
+
+function drawConnector(
   ctx: CanvasRenderingContext2D,
-  from: Workstation,
-  to: Workstation,
+  fromWs: Workstation,
+  toWs: Workstation,
   label: string,
-  prefersHighContrast: boolean,
+  variant: "pipeline" | "flow",
 ) {
-  const startX = from.x + from.w;
-  const startY = from.y + from.h / 2;
-  const endX = to.x;
-  const endY = to.y + to.h / 2;
-  const midX = (startX + endX) / 2;
-  const midY = (startY + endY) / 2;
+  const from = { x: fromWs.x + fromWs.w, y: fromWs.y + fromWs.h / 2 };
+  const to = { x: toWs.x, y: toWs.y + toWs.h / 2 };
+  const midX = (from.x + to.x) / 2;
 
   ctx.save();
-  ctx.strokeStyle = prefersHighContrast ? "rgba(255,255,255,0.42)" : "rgba(180,160,255,0.18)";
-  ctx.fillStyle = prefersHighContrast ? "rgba(255,255,255,0.78)" : "rgba(214,198,255,0.55)";
-  ctx.lineWidth = prefersHighContrast ? 2 : 1.25;
-  ctx.setLineDash([6, 8]);
-  ctx.beginPath();
-  ctx.moveTo(startX + 8, startY);
-  ctx.lineTo(endX - 12, endY);
-  ctx.stroke();
-  ctx.setLineDash([]);
 
-  const angle = Math.atan2(endY - startY, endX - startX);
-  const arrowX = endX - 12;
-  const arrowY = endY;
-  ctx.beginPath();
-  ctx.moveTo(arrowX, arrowY);
-  ctx.lineTo(arrowX - 8 * Math.cos(angle - Math.PI / 6), arrowY - 8 * Math.sin(angle - Math.PI / 6));
-  ctx.lineTo(arrowX - 8 * Math.cos(angle + Math.PI / 6), arrowY - 8 * Math.sin(angle + Math.PI / 6));
-  ctx.closePath();
-  ctx.fill();
+  if (variant === "pipeline") {
+    // Thick, solid path with gradient
+    const gradient = ctx.createLinearGradient(from.x, from.y, to.x, to.y);
+    gradient.addColorStop(0, fromWs.color + "50");
+    gradient.addColorStop(0.5, "#6366f1" + "50");
+    gradient.addColorStop(1, toWs.color + "50");
 
-  ctx.font = "10px 'JetBrains Mono', 'Fira Code', monospace";
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  ctx.fillText(label, midX, midY - 12);
+    ctx.strokeStyle = gradient;
+    ctx.lineWidth = 3;
+    ctx.setLineDash([]);
+    ctx.beginPath();
+    ctx.moveTo(from.x + 4, from.y);
+    // Rounded path through midpoint
+    ctx.lineTo(midX, from.y);
+    ctx.lineTo(midX, to.y);
+    ctx.lineTo(to.x - 4, to.y);
+    ctx.stroke();
+
+    // Arrow head
+    const arrowAngle = Math.atan2(to.y - (midX === to.x ? from.y : to.y), to.x - midX);
+    const ax = to.x - 6;
+    const ay = to.y;
+    ctx.fillStyle = toWs.color + "88";
+    ctx.beginPath();
+    ctx.moveTo(ax, ay);
+    ctx.lineTo(ax - 10 * Math.cos(arrowAngle - Math.PI / 7), ay - 10 * Math.sin(arrowAngle - Math.PI / 7));
+    ctx.lineTo(ax - 10 * Math.cos(arrowAngle + Math.PI / 7), ay - 10 * Math.sin(arrowAngle + Math.PI / 7));
+    ctx.closePath();
+    ctx.fill();
+
+    // Label on the horizontal section
+    ctx.font = "10px 'JetBrains Mono', 'Fira Code', monospace";
+    ctx.fillStyle = fromWs.color + "BB";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "bottom";
+    ctx.fillText(label, from.x + (midX - from.x) / 2, from.y - 6);
+  } else {
+    // Lighter dashed downward/branching path
+    ctx.strokeStyle = "#6366f1" + "28";
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([6, 6]);
+    ctx.beginPath();
+    ctx.moveTo(fromWs.x + fromWs.w / 2, fromWs.y + fromWs.h);
+    ctx.lineTo(toWs.x + toWs.w / 2, toWs.y);
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    // Small dot at target
+    ctx.fillStyle = toWs.color + "55";
+    ctx.beginPath();
+    ctx.arc(toWs.x + toWs.w / 2, toWs.y, 4, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Label
+    const lx = (fromWs.x + fromWs.w / 2 + toWs.x + toWs.w / 2) / 2;
+    const ly = (fromWs.y + fromWs.h + toWs.y) / 2;
+    ctx.font = "9px 'JetBrains Mono', 'Fira Code', monospace";
+    ctx.fillStyle = "#6366f1" + "88";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "top";
+    ctx.fillText(label, lx, ly + 2);
+  }
+
   ctx.restore();
 }
 
@@ -450,8 +551,8 @@ export default function FleetVisualizationPage() {
     const dpr = window.devicePixelRatio || 1;
     canvas.width = CANVAS_W * dpr;
     canvas.height = CANVAS_H * dpr;
-    canvas.style.width = "100%";
-    canvas.style.maxWidth = `${CANVAS_W}px`;
+    canvas.style.width = `${CANVAS_W}px`;
+    canvas.style.maxWidth = "100%";
     canvas.style.height = "auto";
     ctx.scale(dpr, dpr);
 
@@ -481,31 +582,30 @@ export default function FleetVisualizationPage() {
       }
 
       ctx.fillStyle = prefersHighContrast ? "rgba(255,255,255,0.86)" : "rgba(214,198,255,0.78)";
-      ctx.font = "bold 12px 'JetBrains Mono', 'Fira Code', monospace";
+      ctx.font = "bold 13px 'JetBrains Mono', 'Fira Code', monospace";
       ctx.textAlign = "left";
       ctx.textBaseline = "top";
-      ctx.fillText("Orchestration flow", 44, 28);
+      ctx.fillText("Orchestration flow", 90, 28);
       ctx.font = "10px 'JetBrains Mono', 'Fira Code', monospace";
-      ctx.fillStyle = prefersHighContrast ? "rgba(255,255,255,0.68)" : "rgba(214,198,255,0.48)";
-      ctx.fillText("Agents cluster by current work phase. Dense circles mean more sessions in that station.", 44, 48);
+      ctx.fillStyle = prefersHighContrast ? "rgba(255,255,255,0.60)" : "rgba(214,198,255,0.40)";
+      ctx.fillText("Agents cluster by current work phase — click to drill down", 90, 52);
 
-      ctx.fillStyle = prefersHighContrast ? "rgba(255,255,255,0.22)" : "rgba(214,198,255,0.10)";
-      ctx.fillRect(44, 128, 678, 1);
-      ctx.font = "10px 'JetBrains Mono', 'Fira Code', monospace";
-      ctx.fillStyle = prefersHighContrast ? "rgba(255,255,255,0.62)" : "rgba(214,198,255,0.38)";
-      ctx.fillText("MAIN WORK LOOP", 44, 112);
-      ctx.fillText("OUTCOMES / SPECIALIZED WORK", 44, 322);
+      // Lane labels
+      ctx.font = "bold 10px 'JetBrains Mono', 'Fira Code', monospace";
+      ctx.fillText("MAIN WORK PIPELINE", 90, 130);
+      ctx.fillText("OUTCOMES & SPECIALIZED WORK", 90, 500);
 
+      // Lane dividers
+      ctx.fillStyle = prefersHighContrast ? "rgba(255,255,255,0.16)" : "rgba(214,198,255,0.08)";
+      ctx.fillRect(90, 145, 820, 2);
+      ctx.fillRect(90, 515, 820, 2);
+
+      // Draw connectors before stations (behind station boxes)
       const wsById = new Map(WORKSTATIONS.map((ws) => [ws.id, ws]));
-      const flowPairs: [WorkstationType, WorkstationType, string][] = [
-        ["research", "planning", "scope"],
-        ["planning", "code", "build"],
-        ["code", "analysis", "verify"],
-      ];
-      for (const [from, to, label] of flowPairs) {
-        const fromWs = wsById.get(from);
-        const toWs = wsById.get(to);
-        if (fromWs && toWs) drawFlowArrow(ctx, fromWs, toWs, label, prefersHighContrast);
+      for (const conn of CONNECTORS) {
+        const fromWs = wsById.get(conn.from);
+        const toWs = wsById.get(conn.to);
+        if (fromWs && toWs) drawConnector(ctx, fromWs, toWs, conn.label, conn.variant);
       }
 
       for (const ws of WORKSTATIONS) {
@@ -823,7 +923,7 @@ export default function FleetVisualizationPage() {
       </div>
 
       <div className={cn("relative select-none overflow-auto rounded-lg border border-midground/20 bg-background-base/60 p-2 sm:p-4", fullscreen && "fixed inset-4 z-50")}>
-        <div className="mx-auto mb-3 flex max-w-[740px] flex-col gap-3 rounded-md border border-midground/15 bg-background-base/55 px-3 py-2 sm:flex-row sm:items-center sm:justify-between">
+        <div className="mx-auto mb-3 flex max-w-[1100px] flex-col gap-3 rounded-md border border-midground/15 bg-background-base/55 px-3 py-2 sm:flex-row sm:items-center sm:justify-between">
           <div>
             <h2 className="font-mondwest text-[0.8rem] uppercase tracking-[0.16em] text-foreground">
               Fleet orchestration map
@@ -842,7 +942,7 @@ export default function FleetVisualizationPage() {
         <canvas
           ref={canvasRef}
           className="mx-auto h-auto w-full cursor-crosshair"
-          style={{ maxWidth: `${CANVAS_W}px` }}
+          style={{ maxWidth: `${CANVAS_W}px`, padding: 0 }}
           onMouseMove={handleCanvasMouseMove}
           onMouseLeave={handleCanvasMouseLeave}
           onClick={handleCanvasClick}
