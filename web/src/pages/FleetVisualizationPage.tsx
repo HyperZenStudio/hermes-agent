@@ -267,9 +267,9 @@ export default function FleetVisualizationPage() {
   const [paused, setPaused] = useState(false);
   const liveRegionRef = useRef<HTMLDivElement>(null);
   const prevAgentSummary = useRef("");
-
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
   const [prefersHighContrast, setPrefersHighContrast] = useState(false);
+  const [renderTick, setRenderTick] = useState(0);
 
   useEffect(() => {
     const reducedQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -298,7 +298,9 @@ export default function FleetVisualizationPage() {
         ? raw
         : (raw as { orchestrations?: FleetAgent[] })?.orchestrations ?? [];
       if (!trees?.length) {
+        agentsRef.current = [];
         setAgents([]);
+        setRenderTick((tick) => tick + 1);
         setLoading(false);
         return;
       }
@@ -350,37 +352,36 @@ export default function FleetVisualizationPage() {
         walk(tree, 0);
       }
 
-      setAgents(() => {
-        const prevMap = new Map(agentsRef.current.map((a) => [a.id, a]));
-        const nextAgents = flat.map((agent) => {
-          const prevAgent = prevMap.get(agent.id);
-          if (
-            prevAgent &&
-            prevAgent.workstationId === agent.workstationId &&
-            prevAgent.status === agent.status
-          ) {
-            return {
-              ...agent,
-              x: prevAgent.x,
-              y: prevAgent.y,
-              targetX: prevAgent.targetX,
-              targetY: prevAgent.targetY,
-              path: prevAgent.path,
-              pathIndex: prevAgent.pathIndex,
-              animProgress: prevAgent.animProgress,
-            };
-          }
-          if (prevAgent && prevAgent.workstationId !== agent.workstationId) {
-            const path = prefersReducedMotion
-              ? []
-              : buildTransitionPath(prevAgent, agent, walkableGrid);
-            return { ...agent, x: prevAgent.x, y: prevAgent.y, path, pathIndex: 0, animProgress: 0 };
-          }
-          return agent;
-        });
-        agentsRef.current = nextAgents;
-        return nextAgents;
+      const prevMap = new Map(agentsRef.current.map((a) => [a.id, a]));
+      const nextAgents = flat.map((agent) => {
+        const prevAgent = prevMap.get(agent.id);
+        if (
+          prevAgent &&
+          prevAgent.workstationId === agent.workstationId &&
+          prevAgent.status === agent.status
+        ) {
+          return {
+            ...agent,
+            x: prevAgent.x,
+            y: prevAgent.y,
+            targetX: prevAgent.targetX,
+            targetY: prevAgent.targetY,
+            path: prevAgent.path,
+            pathIndex: prevAgent.pathIndex,
+            animProgress: prevAgent.animProgress,
+          };
+        }
+        if (prevAgent && prevAgent.workstationId !== agent.workstationId) {
+          const path = prefersReducedMotion
+            ? []
+            : buildTransitionPath(prevAgent, agent, walkableGrid);
+          return { ...agent, x: prevAgent.x, y: prevAgent.y, path, pathIndex: 0, animProgress: 0 };
+        }
+        return agent;
       });
+      agentsRef.current = nextAgents;
+      setAgents(nextAgents);
+      setRenderTick((tick) => tick + 1);
 
       setLoading(false);
     } catch (e) {
@@ -571,7 +572,7 @@ export default function FleetVisualizationPage() {
         ctx.arc(agent.x, agent.y, iconSize + 2, 0, Math.PI * 2);
         ctx.stroke();
 
-        if (agent.status === "running") {
+        if (agent.status === "running" && !prefersReducedMotion) {
           const pulseR = iconSize + 3 + Math.sin(Date.now() / 400) * 2;
           ctx.strokeStyle = color + "40";
           ctx.lineWidth = 1;
@@ -583,12 +584,14 @@ export default function FleetVisualizationPage() {
         ctx.globalAlpha = 1;
       }
 
-      animFrame.current = requestAnimationFrame(draw);
+      if (!prefersReducedMotion) {
+        animFrame.current = requestAnimationFrame(draw);
+      }
     }
 
     draw();
     return () => cancelAnimationFrame(animFrame.current);
-  }, [paused, prefersReducedMotion, prefersHighContrast]);
+  }, [paused, prefersReducedMotion, prefersHighContrast, renderTick]);
 
   /* ── Screen reader announcements ─────────────────────────────── */
 
@@ -649,14 +652,15 @@ export default function FleetVisualizationPage() {
     }
   }, [getAgentAtPoint, navigate]);
 
-  const handleCanvasKeyDown = useCallback((e: React.KeyboardEvent<HTMLCanvasElement>) => {
-    if ((e.key === "Enter" || e.key === " ") && hoveredAgent) {
-      e.preventDefault();
-      navigate(hoveredAgent.sessionUrl);
-    }
-  }, [hoveredAgent, navigate]);
-
   const handleCanvasMouseLeave = useCallback(() => setHoveredAgent(null), []);
+
+  const keyboardAgents = useMemo(
+    () => [...agents].sort((a, b) => {
+      const priority: Record<AgentSprite["status"], number> = { running: 0, error: 1, stale: 2, completed: 3 };
+      return priority[a.status] - priority[b.status] || a.title.localeCompare(b.title);
+    }),
+    [agents],
+  );
 
   /* ── Render ──────────────────────────────────────────────────── */
 
@@ -738,8 +742,6 @@ export default function FleetVisualizationPage() {
           onMouseMove={handleCanvasMouseMove}
           onMouseLeave={handleCanvasMouseLeave}
           onClick={handleCanvasClick}
-          onKeyDown={handleCanvasKeyDown}
-          tabIndex={0}
           role="img"
           aria-label={`Fleet map showing ${agents.length} agents across ${WORKSTATIONS.length} workstations`}
         />
@@ -806,6 +808,40 @@ export default function FleetVisualizationPage() {
           </span>
         )}
       </div>
+
+      <nav className="mt-4 rounded-lg border border-midground/15 bg-background-base/40 p-3" aria-label="Fleet agents">
+        <div className="mb-2 flex items-center justify-between gap-3">
+          <h2 className="font-mondwest text-[0.68rem] uppercase tracking-[0.16em] text-foreground">
+            Agent drilldown
+          </h2>
+          <p className="text-[0.6rem] text-text-tertiary">
+            Keyboard accessible links to Mission Control
+          </p>
+        </div>
+        <div className="grid max-h-48 gap-1 overflow-y-auto pr-1 sm:grid-cols-2 xl:grid-cols-3">
+          {keyboardAgents.map((agent) => (
+            <Link
+              key={agent.id}
+              to={agent.sessionUrl}
+              className="group flex min-w-0 items-center gap-2 rounded border border-transparent px-2 py-1.5 text-[0.68rem] text-text-secondary transition-colors hover:border-midground/30 hover:bg-midground/10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-midground"
+            >
+              <span className={cn(
+                "h-2 w-2 shrink-0 rounded-full",
+                agent.status === "running" && "bg-blue-400",
+                agent.status === "completed" && "bg-emerald-400",
+                agent.status === "error" && "bg-red-400",
+                agent.status === "stale" && "bg-gray-400",
+              )} />
+              <span className="min-w-0 flex-1 truncate group-hover:text-foreground">
+                {agent.title}
+              </span>
+              <span className="shrink-0 font-mono-ui text-[0.58rem] uppercase text-text-tertiary">
+                {agent.status}
+              </span>
+            </Link>
+          ))}
+        </div>
+      </nav>
     </div>
   );
 }
