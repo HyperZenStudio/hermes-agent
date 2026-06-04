@@ -21,6 +21,7 @@ type WorkstationType =
 interface Workstation {
   id: WorkstationType;
   label: string;
+  caption: string;
   emoji: string;
   x: number;
   y: number;
@@ -67,14 +68,14 @@ interface FleetAgent {
 /* ── Constants ─────────────────────────────────────────────────── */
 
 const WORKSTATIONS: Workstation[] = [
-  { id: "research", label: "Research Desk", emoji: "📚", x: 50, y: 180, w: 180, h: 120, color: "#7c3aed" },
-  { id: "code", label: "Code Forge", emoji: "⚡", x: 280, y: 180, w: 180, h: 120, color: "#0891b2" },
-  { id: "planning", label: "Planning Table", emoji: "🗺", x: 510, y: 180, w: 180, h: 120, color: "#d97706" },
-  { id: "communication", label: "Comm Hub", emoji: "📡", x: 50, y: 350, w: 180, h: 120, color: "#4f46e5" },
-  { id: "analysis", label: "Analysis Lab", emoji: "🔬", x: 280, y: 350, w: 180, h: 120, color: "#059669" },
-  { id: "media", label: "Media Studio", emoji: "🎨", x: 510, y: 350, w: 180, h: 120, color: "#db2777" },
-  { id: "idle", label: "Idle Bay", emoji: "💤", x: 50, y: 520, w: 300, h: 80, color: "#6b7280" },
-  { id: "error", label: "Error Bay", emoji: "🚨", x: 390, y: 520, w: 300, h: 80, color: "#dc2626" },
+  { id: "research", label: "Intake / Research", caption: "Search, files, context", emoji: "📚", x: 44, y: 170, w: 150, h: 112, color: "#7c3aed" },
+  { id: "planning", label: "Plan / Delegate", caption: "Tasks and orchestration", emoji: "🗺", x: 220, y: 170, w: 150, h: 112, color: "#d97706" },
+  { id: "code", label: "Build / Tools", caption: "Terminal, patch, code", emoji: "⚡", x: 396, y: 170, w: 150, h: 112, color: "#0891b2" },
+  { id: "analysis", label: "Review / Analyze", caption: "Audit and verify", emoji: "🔬", x: 572, y: 170, w: 150, h: 112, color: "#059669" },
+  { id: "communication", label: "Comms Hub", caption: "Messages and handoff", emoji: "📡", x: 132, y: 370, w: 150, h: 112, color: "#4f46e5" },
+  { id: "media", label: "Media Studio", caption: "Visual/audio assets", emoji: "🎨", x: 396, y: 370, w: 150, h: 112, color: "#db2777" },
+  { id: "idle", label: "Completed / Idle", caption: "Finished sessions", emoji: "✓", x: 572, y: 370, w: 150, h: 112, color: "#6b7280" },
+  { id: "error", label: "Needs Attention", caption: "Errors, blocked, timeout", emoji: "!", x: 44, y: 370, w: 150, h: 112, color: "#dc2626" },
 ];
 
 const CANVAS_W = 740;
@@ -251,6 +252,48 @@ function buildTransitionPath(
   return [{ x: from.x, y: from.y }, fromDock, ...route.slice(1), { x: to.targetX, y: to.targetY }];
 }
 
+function drawFlowArrow(
+  ctx: CanvasRenderingContext2D,
+  from: Workstation,
+  to: Workstation,
+  label: string,
+  prefersHighContrast: boolean,
+) {
+  const startX = from.x + from.w;
+  const startY = from.y + from.h / 2;
+  const endX = to.x;
+  const endY = to.y + to.h / 2;
+  const midX = (startX + endX) / 2;
+  const midY = (startY + endY) / 2;
+
+  ctx.save();
+  ctx.strokeStyle = prefersHighContrast ? "rgba(255,255,255,0.42)" : "rgba(180,160,255,0.18)";
+  ctx.fillStyle = prefersHighContrast ? "rgba(255,255,255,0.78)" : "rgba(214,198,255,0.55)";
+  ctx.lineWidth = prefersHighContrast ? 2 : 1.25;
+  ctx.setLineDash([6, 8]);
+  ctx.beginPath();
+  ctx.moveTo(startX + 8, startY);
+  ctx.lineTo(endX - 12, endY);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  const angle = Math.atan2(endY - startY, endX - startX);
+  const arrowX = endX - 12;
+  const arrowY = endY;
+  ctx.beginPath();
+  ctx.moveTo(arrowX, arrowY);
+  ctx.lineTo(arrowX - 8 * Math.cos(angle - Math.PI / 6), arrowY - 8 * Math.sin(angle - Math.PI / 6));
+  ctx.lineTo(arrowX - 8 * Math.cos(angle + Math.PI / 6), arrowY - 8 * Math.sin(angle + Math.PI / 6));
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.font = "10px 'JetBrains Mono', 'Fira Code', monospace";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, midX, midY - 12);
+  ctx.restore();
+}
+
 /* ── Main Component ────────────────────────────────────────────── */
 
 export default function FleetVisualizationPage() {
@@ -315,10 +358,10 @@ export default function FleetVisualizationPage() {
         const ws = statusToWorkstation(status, currentTool);
         const wsDef = WORKSTATIONS.find((w) => w.id === ws);
         const centerX = wsDef ? wsDef.x + wsDef.w / 2 : 100;
-        const centerY = wsDef ? wsDef.y + wsDef.h / 2 : 100;
+        const centerY = wsDef ? wsDef.y + wsDef.h * 0.62 : 100;
 
-        const jitterX = wsDef ? (Math.random() - 0.5) * wsDef.w * 0.6 : 0;
-        const jitterY = wsDef ? (Math.random() - 0.5) * wsDef.h * 0.6 : 0;
+        const jitterX = wsDef ? (Math.random() - 0.5) * wsDef.w * 0.52 : 0;
+        const jitterY = wsDef ? (Math.random() - 0.5) * wsDef.h * 0.28 : 0;
         const targetX = centerX + jitterX;
         const targetY = centerY + jitterY;
 
@@ -437,6 +480,34 @@ export default function FleetVisualizationPage() {
         ctx.stroke();
       }
 
+      ctx.fillStyle = prefersHighContrast ? "rgba(255,255,255,0.86)" : "rgba(214,198,255,0.78)";
+      ctx.font = "bold 12px 'JetBrains Mono', 'Fira Code', monospace";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+      ctx.fillText("Orchestration flow", 44, 28);
+      ctx.font = "10px 'JetBrains Mono', 'Fira Code', monospace";
+      ctx.fillStyle = prefersHighContrast ? "rgba(255,255,255,0.68)" : "rgba(214,198,255,0.48)";
+      ctx.fillText("Agents cluster by current work phase. Dense circles mean more sessions in that station.", 44, 48);
+
+      ctx.fillStyle = prefersHighContrast ? "rgba(255,255,255,0.22)" : "rgba(214,198,255,0.10)";
+      ctx.fillRect(44, 128, 678, 1);
+      ctx.font = "10px 'JetBrains Mono', 'Fira Code', monospace";
+      ctx.fillStyle = prefersHighContrast ? "rgba(255,255,255,0.62)" : "rgba(214,198,255,0.38)";
+      ctx.fillText("MAIN WORK LOOP", 44, 112);
+      ctx.fillText("OUTCOMES / SPECIALIZED WORK", 44, 322);
+
+      const wsById = new Map(WORKSTATIONS.map((ws) => [ws.id, ws]));
+      const flowPairs: [WorkstationType, WorkstationType, string][] = [
+        ["research", "planning", "scope"],
+        ["planning", "code", "build"],
+        ["code", "analysis", "verify"],
+      ];
+      for (const [from, to, label] of flowPairs) {
+        const fromWs = wsById.get(from);
+        const toWs = wsById.get(to);
+        if (fromWs && toWs) drawFlowArrow(ctx, fromWs, toWs, label, prefersHighContrast);
+      }
+
       for (const ws of WORKSTATIONS) {
         ctx.fillStyle = ws.color + (prefersHighContrast ? "26" : "15");
         ctx.strokeStyle = ws.color + (prefersHighContrast ? "AA" : "40");
@@ -446,42 +517,30 @@ export default function FleetVisualizationPage() {
         ctx.fill();
         ctx.stroke();
 
-        ctx.fillStyle = prefersHighContrast ? "#ffffff" : ws.color + "CC";
-        ctx.font = "bold 11px 'JetBrains Mono', 'Fira Code', monospace";
+        ctx.fillStyle = ws.color + (prefersHighContrast ? "18" : "10");
+        ctx.fillRect(ws.x + 1, ws.y + 1, ws.w - 2, 30);
+
+        ctx.fillStyle = prefersHighContrast ? "#ffffff" : ws.color + "DD";
+        ctx.font = "bold 10px 'JetBrains Mono', 'Fira Code', monospace";
         ctx.textAlign = "center";
-        ctx.fillText(ws.label, ws.x + ws.w / 2, ws.y + ws.h / 2 - 6);
+        ctx.textBaseline = "middle";
+        ctx.fillText(ws.label, ws.x + ws.w / 2, ws.y + 18);
 
         ctx.font = "18px sans-serif";
-        ctx.fillText(ws.emoji, ws.x + ws.w / 2, ws.y + ws.h / 2 + 18);
+        ctx.fillText(ws.emoji, ws.x + ws.w / 2, ws.y + ws.h - 48);
+        ctx.font = "9px 'JetBrains Mono', 'Fira Code', monospace";
+        ctx.fillStyle = prefersHighContrast ? "rgba(255,255,255,0.74)" : "rgba(214,198,255,0.56)";
+        ctx.fillText(ws.caption, ws.x + ws.w / 2, ws.y + ws.h - 18);
       }
-
-      const pathPairs: [WorkstationType, WorkstationType][] = [
-        ["research", "code"],
-        ["code", "planning"],
-        ["research", "communication"],
-        ["code", "analysis"],
-        ["planning", "media"],
-        ["communication", "analysis"],
-        ["analysis", "media"],
-      ];
-      ctx.strokeStyle = prefersHighContrast ? "rgba(255,255,255,0.28)" : "rgba(255,255,255,0.05)";
-      ctx.lineWidth = prefersHighContrast ? 1.5 : 1;
-      ctx.setLineDash([4, 8]);
-      for (const [a, b] of pathPairs) {
-        const wa = WORKSTATIONS.find((w) => w.id === a);
-        const wb = WORKSTATIONS.find((w) => w.id === b);
-        if (!wa || !wb) continue;
-        ctx.beginPath();
-        ctx.moveTo(wa.x + wa.w / 2, wa.y + wa.h / 2);
-        ctx.lineTo(wb.x + wb.w / 2, wb.y + wb.h / 2);
-        ctx.stroke();
-      }
-      ctx.setLineDash([]);
 
       const frameAgents = agentsRef.current;
+      const stationCounts = new Map<WorkstationType, number>();
+      for (const agent of frameAgents) {
+        stationCounts.set(agent.workstationId, (stationCounts.get(agent.workstationId) ?? 0) + 1);
+      }
 
       for (const ws of WORKSTATIONS) {
-        const count = frameAgents.filter((a) => a.workstationId === ws.id).length;
+        const count = stationCounts.get(ws.id) ?? 0;
         if (count === 0) continue;
         const bx = ws.x + ws.w - 8;
         const by = ws.y + 8;
@@ -496,7 +555,6 @@ export default function FleetVisualizationPage() {
         ctx.fillText(String(count), bx, by);
       }
 
-      const iconSize = 12;
       const speed = prefersReducedMotion ? Infinity : AGENT_SPEED * (dt / 16.667);
 
       for (const agent of frameAgents) {
@@ -539,6 +597,10 @@ export default function FleetVisualizationPage() {
         else if (agent.status === "error") color = "#f87171";
         else if (agent.status === "running") color = "#60a5fa";
 
+        const stationCount = stationCounts.get(agent.workstationId) ?? 1;
+        const iconSize = stationCount > 24 ? 8 : stationCount > 12 ? 10 : 12;
+        const glowSize = iconSize + (stationCount > 24 ? 7 : 10);
+
         ctx.globalAlpha = alpha;
 
         if (agent.path.length > 0 && agent.pathIndex > 0 && agent.pathIndex < agent.path.length) {
@@ -553,12 +615,12 @@ export default function FleetVisualizationPage() {
           ctx.setLineDash([]);
         }
 
-        const gradient = ctx.createRadialGradient(agent.x, agent.y, 0, agent.x, agent.y, 16);
-        gradient.addColorStop(0, color + "60");
+        const gradient = ctx.createRadialGradient(agent.x, agent.y, 0, agent.x, agent.y, glowSize);
+        gradient.addColorStop(0, color + "48");
         gradient.addColorStop(1, "transparent");
         ctx.fillStyle = gradient;
         ctx.beginPath();
-        ctx.arc(agent.x, agent.y, 16, 0, Math.PI * 2);
+        ctx.arc(agent.x, agent.y, glowSize, 0, Math.PI * 2);
         ctx.fill();
 
         ctx.fillStyle = color;
@@ -582,6 +644,32 @@ export default function FleetVisualizationPage() {
         }
 
         ctx.globalAlpha = 1;
+      }
+
+      for (const ws of WORKSTATIONS) {
+        const count = stationCounts.get(ws.id) ?? 0;
+        ctx.fillStyle = ws.color + (prefersHighContrast ? "22" : "18");
+        ctx.fillRect(ws.x + 1, ws.y + 1, ws.w - 2, 30);
+        ctx.fillStyle = prefersHighContrast ? "#ffffff" : ws.color + "EE";
+        ctx.font = "bold 10px 'JetBrains Mono', 'Fira Code', monospace";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(ws.label, ws.x + ws.w / 2, ws.y + 18);
+        ctx.font = "9px 'JetBrains Mono', 'Fira Code', monospace";
+        ctx.fillStyle = prefersHighContrast ? "rgba(255,255,255,0.78)" : "rgba(214,198,255,0.64)";
+        ctx.fillText(ws.caption, ws.x + ws.w / 2, ws.y + ws.h - 18);
+
+        if (count > 0) {
+          const bx = ws.x + ws.w - 8;
+          const by = ws.y + 8;
+          ctx.fillStyle = ws.color;
+          ctx.beginPath();
+          ctx.arc(bx, by, 10, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.fillStyle = "#fff";
+          ctx.font = "bold 10px sans-serif";
+          ctx.fillText(String(count), bx, by);
+        }
       }
 
       if (!prefersReducedMotion) {
@@ -735,6 +823,22 @@ export default function FleetVisualizationPage() {
       </div>
 
       <div className={cn("relative select-none overflow-auto rounded-lg border border-midground/20 bg-background-base/60 p-2 sm:p-4", fullscreen && "fixed inset-4 z-50")}>
+        <div className="mx-auto mb-3 flex max-w-[740px] flex-col gap-3 rounded-md border border-midground/15 bg-background-base/55 px-3 py-2 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <h2 className="font-mondwest text-[0.8rem] uppercase tracking-[0.16em] text-foreground">
+              Fleet orchestration map
+            </h2>
+            <p className="mt-1 text-[0.62rem] text-text-tertiary">
+              Follow the main loop left to right: intake → plan → build → review. Lower stations show outcomes and specialized work.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-2 text-[0.58rem] uppercase tracking-[0.12em] text-text-secondary">
+            <span className="rounded-full border border-midground/20 bg-midground/10 px-2 py-1">{agents.length} agents</span>
+            <span className="rounded-full border border-emerald-400/25 bg-emerald-400/10 px-2 py-1">{agents.filter((a) => a.status === "running").length} running</span>
+            <span className="rounded-full border border-red-400/25 bg-red-400/10 px-2 py-1">{agents.filter((a) => a.status === "error").length} needs attention</span>
+          </div>
+        </div>
+
         <canvas
           ref={canvasRef}
           className="mx-auto h-auto w-full cursor-crosshair"
