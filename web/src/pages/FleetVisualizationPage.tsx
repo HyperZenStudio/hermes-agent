@@ -65,6 +65,18 @@ interface FleetAgent {
   children?: FleetAgent[];
 }
 
+type NarrativeEventKind = "mission" | "handoff" | "tool" | "error" | "complete" | "idle";
+
+interface NarrativeEvent {
+  id: string;
+  kind: NarrativeEventKind;
+  title: string;
+  detail: string;
+  agentTitle?: string;
+  workstationId?: WorkstationType;
+  timestamp: number;
+}
+
 /* ── Constants ─────────────────────────────────────────────────── */
 
 const CANVAS_W = 1260;
@@ -74,6 +86,8 @@ const COLS = Math.floor(CANVAS_W / GRID);
 const ROWS = Math.floor(CANVAS_H / GRID);
 const AGENT_SPEED = 0.75;
 const PATH_STEP = GRID;
+const MAX_NARRATIVE_EVENTS = 10;
+const MISSION_PHASES = ["Recon", "Plan", "Build", "Verify", "Report", "Create", "Repair", "Standby"] as const;
 
 // Station size — 1.5× larger, transit-stop cards with room for detail
 const WS_W = 285;
@@ -161,6 +175,170 @@ function statusToWorkstation(status: string, tool?: string): WorkstationType {
   if (status === "completed" || status === "ended") return "idle";
   if (tool) return toolToWorkstation(tool);
   return "idle";
+}
+
+function friendlyToolName(tool: string): string {
+  const t = (tool || "thinking").toLowerCase();
+  if (/web_search|browser|research/.test(t)) return "Researching the web";
+  if (/read_file/.test(t)) return "Reading project files";
+  if (/search_files/.test(t)) return "Searching the codebase";
+  if (/write_file|patch/.test(t)) return "Applying a code change";
+  if (/terminal|execute_code|npm|git|pip/.test(t)) return "Running verification commands";
+  if (/delegate_task/.test(t)) return "Delegating to worker agents";
+  if (/skill_view|todo|plan|clarify/.test(t)) return "Planning the next move";
+  if (/send_message|discord|telegram|slack|email/.test(t)) return "Preparing an update";
+  if (/vision_analyze|video_analyze|analyze|audit/.test(t)) return "Inspecting evidence";
+  if (/image_generate|tts|video_gen|sketch|design/.test(t)) return "Producing media assets";
+  return tool ? tool.replace(/_/g, " ") : "Thinking";
+}
+
+function phaseForWorkstation(id?: WorkstationType): string {
+  switch (id) {
+    case "research": return "Recon";
+    case "planning": return "Plan";
+    case "code": return "Build";
+    case "analysis": return "Verify";
+    case "communication": return "Report";
+    case "media": return "Create";
+    case "error": return "Repair";
+    case "idle": return "Standby";
+    default: return "Observe";
+  }
+}
+
+function workstationLabel(id?: WorkstationType): string {
+  return WORKSTATIONS.find((ws) => ws.id === id)?.label ?? "Fleet";
+}
+
+function narrativeStyles(kind: NarrativeEventKind): { dot: string; border: string; text: string } {
+  switch (kind) {
+    case "handoff": return { dot: "bg-yellow-300", border: "border-yellow-300/30", text: "text-yellow-200" };
+    case "tool": return { dot: "bg-cyan-300", border: "border-cyan-300/25", text: "text-cyan-200" };
+    case "error": return { dot: "bg-red-400", border: "border-red-400/35", text: "text-red-200" };
+    case "complete": return { dot: "bg-emerald-300", border: "border-emerald-300/30", text: "text-emerald-200" };
+    case "idle": return { dot: "bg-slate-300", border: "border-slate-300/25", text: "text-slate-200" };
+    default: return { dot: "bg-fuchsia-300", border: "border-fuchsia-300/25", text: "text-fuchsia-200" };
+  }
+}
+
+function narrativeKindLabel(kind: NarrativeEventKind): string {
+  switch (kind) {
+    case "handoff": return "Handoff";
+    case "tool": return "Tool call";
+    case "error": return "Attention";
+    case "complete": return "Complete";
+    case "idle": return "Standby";
+    default: return "Mission";
+  }
+}
+
+function relativeEventAge(timestamp: number): string {
+  const seconds = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
+  if (seconds < 5) return "just now";
+  if (seconds < 60) return `${seconds}s ago`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  return `${Math.floor(minutes / 60)}h ago`;
+}
+
+function stableAgentOffset(id: string, index: number, ws: Workstation): { x: number; y: number } {
+  let hash = 0;
+  for (let i = 0; i < id.length; i++) hash = (hash * 31 + id.charCodeAt(i)) >>> 0;
+  const ringSlot = (hash + index * 7) % 16;
+  const angle = (ringSlot / 16) * Math.PI * 2;
+  const radiusX = ws.w * (0.12 + ((hash % 5) * 0.035));
+  const radiusY = ws.h * (0.08 + (((hash >> 3) % 4) * 0.025));
+  return {
+    x: Math.cos(angle) * radiusX,
+    y: Math.sin(angle) * radiusY,
+  };
+}
+
+function createNarrativeEvents(
+  previous: Map<string, AgentSprite>,
+  nextAgents: AgentSprite[],
+  hasPreviousSnapshot: boolean,
+): NarrativeEvent[] {
+  const now = Date.now();
+  const events: NarrativeEvent[] = [];
+  if (!hasPreviousSnapshot) {
+    const running = nextAgents.filter((agent) => agent.status === "running").length;
+    const errored = nextAgents.filter((agent) => agent.status === "error").length;
+    events.push({
+      id: `mission-${now}`,
+      kind: errored > 0 ? "error" : running > 0 ? "mission" : "idle",
+      title: errored > 0 ? "Fleet needs attention" : running > 0 ? "Fleet online" : "Fleet standing by",
+      detail: `${nextAgents.length} agents visible · ${running} running · ${errored} need attention`,
+      timestamp: now,
+    });
+    return events;
+  }
+
+  for (const agent of nextAgents) {
+    const prev = previous.get(agent.id);
+    if (!prev && agent.status === "running") {
+      events.push({
+        id: `start-${agent.id}-${now}`,
+        kind: "mission",
+        title: "New agent entered the fleet",
+        detail: `${friendlyToolName(agent.currentTool)} in ${workstationLabel(agent.workstationId)}`,
+        agentTitle: agent.title,
+        workstationId: agent.workstationId,
+        timestamp: now,
+      });
+      continue;
+    }
+    if (!prev) continue;
+    if (agent.status === "error" && prev.status !== "error") {
+      events.push({
+        id: `error-${agent.id}-${now}`,
+        kind: "error",
+        title: "Needs attention",
+        detail: `${agent.title} hit a blocker while ${friendlyToolName(agent.currentTool).toLowerCase()}`,
+        agentTitle: agent.title,
+        workstationId: agent.workstationId,
+        timestamp: now,
+      });
+      continue;
+    }
+    if (agent.status === "completed" && prev.status !== "completed") {
+      events.push({
+        id: `complete-${agent.id}-${now}`,
+        kind: "complete",
+        title: "Agent completed its run",
+        detail: `${agent.title} arrived at ${workstationLabel(agent.workstationId)}`,
+        agentTitle: agent.title,
+        workstationId: agent.workstationId,
+        timestamp: now,
+      });
+      continue;
+    }
+    if (agent.workstationId !== prev.workstationId) {
+      events.push({
+        id: `handoff-${agent.id}-${now}`,
+        kind: "handoff",
+        title: `${phaseForWorkstation(prev.workstationId)} → ${phaseForWorkstation(agent.workstationId)}`,
+        detail: `${agent.title} moved from ${workstationLabel(prev.workstationId)} to ${workstationLabel(agent.workstationId)}`,
+        agentTitle: agent.title,
+        workstationId: agent.workstationId,
+        timestamp: now,
+      });
+      continue;
+    }
+    if (agent.status === "running" && agent.currentTool !== prev.currentTool) {
+      events.push({
+        id: `tool-${agent.id}-${now}`,
+        kind: "tool",
+        title: friendlyToolName(agent.currentTool),
+        detail: `${agent.title} · ${workstationLabel(agent.workstationId)}`,
+        agentTitle: agent.title,
+        workstationId: agent.workstationId,
+        timestamp: now,
+      });
+    }
+  }
+
+  return events.slice(0, 4);
 }
 
 /* ── A* Pathfinding ────────────────────────────────────────────── */
@@ -455,6 +633,9 @@ export default function FleetVisualizationPage() {
   const [error, setError] = useState<string | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [paused, setPaused] = useState(false);
+  const [directorMode, setDirectorMode] = useState(true);
+  const [narrativeEvents, setNarrativeEvents] = useState<NarrativeEvent[]>([]);
+  const hasFleetSnapshot = useRef(false);
   const liveRegionRef = useRef<HTMLDivElement>(null);
   const prevAgentSummary = useRef("");
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
@@ -490,12 +671,23 @@ export default function FleetVisualizationPage() {
       if (!trees?.length) {
         agentsRef.current = [];
         setAgents([]);
+        const timestamp = Date.now();
+        const idleEvent: NarrativeEvent = {
+          id: `idle-${timestamp}`,
+          kind: "idle",
+          title: "Fleet standing by",
+          detail: "No active orchestrations are broadcasting right now",
+          timestamp,
+        };
+        setNarrativeEvents((events) => [idleEvent, ...events].slice(0, MAX_NARRATIVE_EVENTS));
+        hasFleetSnapshot.current = true;
         setRenderTick((tick) => tick + 1);
         setLoading(false);
         return;
       }
 
       const flat: AgentSprite[] = [];
+      const stationSlotCounts = new Map<WorkstationType, number>();
 
       function walk(node: FleetAgent, depth: number) {
         const id = node.session_id ?? node.id ?? node.tip_id ?? `agent-${flat.length}`;
@@ -507,10 +699,11 @@ export default function FleetVisualizationPage() {
         const centerX = wsDef ? wsDef.x + wsDef.w / 2 : 100;
         const centerY = wsDef ? wsDef.y + wsDef.h * 0.62 : 100;
 
-        const jitterX = wsDef ? (Math.random() - 0.5) * wsDef.w * 0.52 : 0;
-        const jitterY = wsDef ? (Math.random() - 0.5) * wsDef.h * 0.28 : 0;
-        const targetX = centerX + jitterX;
-        const targetY = centerY + jitterY;
+        const slotIndex = stationSlotCounts.get(ws) ?? 0;
+        stationSlotCounts.set(ws, slotIndex + 1);
+        const offset = wsDef ? stableAgentOffset(id, slotIndex, wsDef) : { x: 0, y: 0 };
+        const targetX = centerX + offset.x;
+        const targetY = centerY + offset.y;
 
         flat.push({
           id,
@@ -569,6 +762,11 @@ export default function FleetVisualizationPage() {
         }
         return agent;
       });
+      const newEvents = createNarrativeEvents(prevMap, nextAgents, hasFleetSnapshot.current);
+      if (newEvents.length > 0) {
+        setNarrativeEvents((events) => [...newEvents, ...events].slice(0, MAX_NARRATIVE_EVENTS));
+      }
+      hasFleetSnapshot.current = true;
       agentsRef.current = nextAgents;
       setAgents(nextAgents);
       setRenderTick((tick) => tick + 1);
@@ -581,9 +779,12 @@ export default function FleetVisualizationPage() {
   }, [prefersReducedMotion, walkableGrid]);
 
   useEffect(() => {
-    void loadFleet();
-    const interval = setInterval(() => void loadFleet(), 15_000);
-    return () => clearInterval(interval);
+    const initialLoad = window.setTimeout(() => void loadFleet(), 0);
+    const interval = window.setInterval(() => void loadFleet(), 15_000);
+    return () => {
+      window.clearTimeout(initialLoad);
+      window.clearInterval(interval);
+    };
   }, [loadFleet]);
 
   /* ── Canvas Render Loop ──────────────────────────────────────── */
@@ -615,6 +816,27 @@ export default function FleetVisualizationPage() {
       // True black background — neon pops on #000
       ctx.fillStyle = "#000000";
       ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+
+      if (!prefersReducedMotion) {
+        // Director-mode ambient field: deliberately dim so semantic packets stay dominant.
+        const drift = now / 1800;
+        for (let i = 0; i < 54; i++) {
+          const x = (i * 97 + drift * (8 + (i % 5))) % CANVAS_W;
+          const y = (i * 53 + Math.sin(drift + i) * 8 + CANVAS_H) % CANVAS_H;
+          const alpha = directorMode ? 0.09 : 0.045;
+          ctx.fillStyle = i % 3 === 0 ? `rgba(167,139,250,${alpha})` : `rgba(52,211,153,${alpha})`;
+          ctx.beginPath();
+          ctx.arc(x, y, i % 7 === 0 ? 1.8 : 1.1, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        const sweepY = (now / 24) % CANVAS_H;
+        const sweep = ctx.createLinearGradient(0, sweepY - 28, 0, sweepY + 28);
+        sweep.addColorStop(0, "rgba(52,211,153,0)");
+        sweep.addColorStop(0.5, directorMode ? "rgba(52,211,153,0.055)" : "rgba(52,211,153,0.025)");
+        sweep.addColorStop(1, "rgba(52,211,153,0)");
+        ctx.fillStyle = sweep;
+        ctx.fillRect(0, Math.max(0, sweepY - 28), CANVAS_W, 56);
+      }
 
       // Subtle grid — barely visible, guides the eye
       ctx.strokeStyle = "rgba(52,211,153,0.03)";
@@ -668,6 +890,26 @@ export default function FleetVisualizationPage() {
       ctx.fill();
       ctx.stroke();
 
+      // Broadcast frame + header: subtle OBS-style treatment for livestream crops.
+      ctx.save();
+      const vignette = ctx.createRadialGradient(CANVAS_W / 2, CANVAS_H / 2, 180, CANVAS_W / 2, CANVAS_H / 2, 760);
+      vignette.addColorStop(0, "rgba(0,0,0,0)");
+      vignette.addColorStop(1, "rgba(0,0,0,0.48)");
+      ctx.fillStyle = vignette;
+      ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
+      ctx.strokeStyle = prefersHighContrast ? "rgba(255,255,255,0.55)" : "rgba(167,139,250,0.24)";
+      ctx.lineWidth = 2;
+      const corner = 34;
+      const inset = 18;
+      for (const [x, y, sx, sy] of [[inset, inset, 1, 1], [CANVAS_W - inset, inset, -1, 1], [inset, CANVAS_H - inset, 1, -1], [CANVAS_W - inset, CANVAS_H - inset, -1, -1]] as const) {
+        ctx.beginPath();
+        ctx.moveTo(x, y + sy * corner);
+        ctx.lineTo(x, y);
+        ctx.lineTo(x + sx * corner, y);
+        ctx.stroke();
+      }
+      ctx.restore();
+
       // Header
       ctx.fillStyle = prefersHighContrast ? "#ffffff" : "#a78bfa";
       ctx.font = "bold 14px 'JetBrains Mono', 'Fira Code', monospace";
@@ -702,6 +944,58 @@ export default function FleetVisualizationPage() {
         if (fromWs && toWs) drawConnector(ctx, fromWs, toWs, conn.label, conn.variant, now, prefersReducedMotion);
       }
 
+      const frameAgents = agentsRef.current;
+      const stationCounts = new Map<WorkstationType, number>();
+      for (const agent of frameAgents) {
+        stationCounts.set(agent.workstationId, (stationCounts.get(agent.workstationId) ?? 0) + 1);
+      }
+      const runningCount = frameAgents.filter((agent) => agent.status === "running").length;
+      const errorCount = frameAgents.filter((agent) => agent.status === "error").length;
+      const completedCount = frameAgents.filter((agent) => agent.status === "completed").length;
+      const hottestStation = WORKSTATIONS.reduce<Workstation | null>((best, ws) => {
+        if (!best) return ws;
+        return (stationCounts.get(ws.id) ?? 0) > (stationCounts.get(best.id) ?? 0) ? ws : best;
+      }, null);
+      const latestCanvasEvent = narrativeEvents[0];
+
+      // In-canvas broadcast scoreboard: keeps livestream screenshots self-explanatory.
+      ctx.save();
+      ctx.fillStyle = "rgba(0,0,0,0.55)";
+      ctx.strokeStyle = errorCount > 0 ? "rgba(248,113,113,0.42)" : "rgba(52,211,153,0.22)";
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.roundRect(780, 610, 440, 156, 16);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = errorCount > 0 ? "#fca5a5" : "#34d399";
+      ctx.font = "bold 11px 'JetBrains Mono', 'Fira Code', monospace";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+      ctx.fillText(errorCount > 0 ? "FLEET ATTENTION" : runningCount > 0 ? "HERMES FLEET LIVE" : "FLEET STANDBY", 804, 632);
+      const metricY = 662;
+      const metrics = [
+        { label: "RUN", value: runningCount, color: "#22d3ee" },
+        { label: "ERR", value: errorCount, color: "#ef4444" },
+        { label: "DONE", value: completedCount, color: "#34d399" },
+        { label: "ALL", value: frameAgents.length, color: "#a78bfa" },
+      ];
+      metrics.forEach((metric, index) => {
+        const x = 804 + index * 96;
+        ctx.fillStyle = metric.color;
+        ctx.font = "bold 22px 'JetBrains Mono', 'Fira Code', monospace";
+        ctx.fillText(String(metric.value), x, metricY);
+        ctx.fillStyle = prefersHighContrast ? "rgba(255,255,255,0.78)" : "rgba(226,232,240,0.58)";
+        ctx.font = "bold 9px 'JetBrains Mono', 'Fira Code', monospace";
+        ctx.fillText(metric.label, x, metricY + 27);
+      });
+      ctx.fillStyle = "rgba(226,232,240,0.72)";
+      ctx.font = "10px 'JetBrains Mono', 'Fira Code', monospace";
+      const eventLine = latestCanvasEvent ? `${narrativeKindLabel(latestCanvasEvent.kind)} · ${latestCanvasEvent.title}` : "Waiting for first event";
+      ctx.fillText(eventLine.slice(0, 54), 804, 720);
+      ctx.fillStyle = "rgba(148,163,184,0.66)";
+      ctx.fillText(`Hot station: ${hottestStation ? hottestStation.label : "none"}`.slice(0, 54), 804, 740);
+      ctx.restore();
+
       for (const ws of WORKSTATIONS) {
         // Station card background — dark with color tint
         ctx.fillStyle = ws.color + (prefersHighContrast ? "26" : "12");
@@ -709,13 +1003,10 @@ export default function FleetVisualizationPage() {
         ctx.lineWidth = prefersHighContrast ? 2.5 : 1.5;
 
         // Animated border glow for error and running stations (if agents present)
-        const stationCount = (() => {
-          const frameAgents = agentsRef.current;
-          let c = 0;
-          for (const a of frameAgents) if (a.workstationId === ws.id) c++;
-          return c;
-        })();
-        if (!prefersReducedMotion && stationCount > 0 && (ws.id === "error" || ws.id === "code" || ws.id === "research" || ws.id === "communication")) {
+        const stationCount = stationCounts.get(ws.id) ?? 0;
+        const isLatestEventStation = latestCanvasEvent?.workstationId === ws.id && Date.now() - latestCanvasEvent.timestamp < 12_000;
+        const isHotStation = hottestStation?.id === ws.id && stationCount > 0;
+        if (!prefersReducedMotion && stationCount > 0 && (ws.id === "error" || isHotStation || isLatestEventStation)) {
           ctx.shadowColor = ws.color;
           ctx.shadowBlur = 18 + Math.sin(now / 800) * 6;
         }
@@ -750,6 +1041,32 @@ export default function FleetVisualizationPage() {
         ctx.fillStyle = prefersHighContrast ? "rgba(255,255,255,0.78)" : "rgba(167,139,250,0.60)";
         ctx.fillText(ws.caption, ws.x + ws.w / 2, ws.y + ws.h - 20);
 
+        if (isLatestEventStation) {
+          const badgeText = narrativeKindLabel(latestCanvasEvent.kind).toUpperCase();
+          const badgeW = ctx.measureText(badgeText).width + 18;
+          const badgeX = ws.x + 14;
+          const badgeY = ws.y + ws.h - 48;
+          ctx.fillStyle = latestCanvasEvent.kind === "error" ? "rgba(239,68,68,0.90)" : "rgba(217,70,239,0.74)";
+          ctx.strokeStyle = "rgba(255,255,255,0.22)";
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.roundRect(badgeX, badgeY, badgeW, 22, 11);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = "#ffffff";
+          ctx.font = "bold 9px 'JetBrains Mono', 'Fira Code', monospace";
+          ctx.textAlign = "left";
+          ctx.textBaseline = "middle";
+          ctx.fillText(badgeText, badgeX + 9, badgeY + 11);
+          if (!prefersReducedMotion) {
+            ctx.strokeStyle = ws.color + "88";
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            ctx.roundRect(ws.x - 8, ws.y - 8, ws.w + 16, ws.h + 16, 16);
+            ctx.stroke();
+          }
+        }
+
         // Agent count badge
         if (stationCount > 0) {
           const bx = ws.x + ws.w - 16;
@@ -765,12 +1082,6 @@ export default function FleetVisualizationPage() {
           ctx.font = "bold 12px sans-serif";
           ctx.fillText(String(stationCount), bx, by);
         }
-      }
-
-      const frameAgents = agentsRef.current;
-      const stationCounts = new Map<WorkstationType, number>();
-      for (const agent of frameAgents) {
-        stationCounts.set(agent.workstationId, (stationCounts.get(agent.workstationId) ?? 0) + 1);
       }
 
       const speed = prefersReducedMotion ? Infinity : AGENT_SPEED * (dt / 16.667);
@@ -861,6 +1172,26 @@ export default function FleetVisualizationPage() {
           ctx.stroke();
         }
 
+        if (directorMode && (stationCount <= 8 || agent.status === "error")) {
+          const shortLabel = agent.status === "error" ? "! " : "";
+          const label = `${shortLabel}${agent.title}`.slice(0, 20);
+          const labelW = Math.min(150, ctx.measureText(label).width + 14);
+          const labelX = Math.min(CANVAS_W - labelW - 8, Math.max(8, agent.x + iconSize + 8));
+          const labelY = Math.min(CANVAS_H - 24, Math.max(8, agent.y - 12));
+          ctx.fillStyle = agent.status === "error" ? "rgba(127,29,29,0.74)" : "rgba(0,0,0,0.58)";
+          ctx.strokeStyle = color + "66";
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.roundRect(labelX, labelY, labelW, 22, 11);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = prefersHighContrast ? "#ffffff" : "rgba(248,250,252,0.88)";
+          ctx.font = "bold 9px 'JetBrains Mono', 'Fira Code', monospace";
+          ctx.textAlign = "left";
+          ctx.textBaseline = "middle";
+          ctx.fillText(label, labelX + 7, labelY + 11);
+        }
+
         ctx.globalAlpha = 1;
       }
 
@@ -907,7 +1238,7 @@ export default function FleetVisualizationPage() {
 
     draw();
     return () => cancelAnimationFrame(animFrame.current);
-  }, [paused, prefersReducedMotion, prefersHighContrast, renderTick]);
+  }, [paused, prefersReducedMotion, prefersHighContrast, directorMode, renderTick]);
 
   /* ── Screen reader announcements ─────────────────────────────── */
 
@@ -978,6 +1309,51 @@ export default function FleetVisualizationPage() {
     [agents],
   );
 
+  const fleetSummary = useMemo(() => {
+    const running = agents.filter((a) => a.status === "running");
+    const errored = agents.filter((a) => a.status === "error");
+    const completed = agents.filter((a) => a.status === "completed").length;
+    const active = running[0] ?? errored[0] ?? agents[0];
+    const activePhase = phaseForWorkstation(active?.workstationId);
+    const currentAction = active
+      ? friendlyToolName(active.currentTool)
+      : "Awaiting the next mission";
+    const phaseCounts = MISSION_PHASES.reduce<Record<string, number>>((counts, phase) => {
+      counts[phase] = 0;
+      return counts;
+    }, {});
+    const stationCounts = WORKSTATIONS.reduce<Record<WorkstationType, number>>((counts, ws) => {
+      counts[ws.id] = 0;
+      return counts;
+    }, {} as Record<WorkstationType, number>);
+    for (const agent of agents) {
+      const phase = phaseForWorkstation(agent.workstationId);
+      phaseCounts[phase] = (phaseCounts[phase] ?? 0) + 1;
+      stationCounts[agent.workstationId] += 1;
+    }
+    const hotStation = WORKSTATIONS.reduce<Workstation | null>((best, ws) => {
+      if (!best) return ws;
+      return stationCounts[ws.id] > stationCounts[best.id] ? ws : best;
+    }, null);
+    const utilization = agents.length === 0 ? 0 : Math.round((running.length / agents.length) * 100);
+    return {
+      running: running.length,
+      errored: errored.length,
+      completed,
+      active,
+      activePhase,
+      currentAction,
+      hotStation,
+      phaseCounts,
+      stationCounts,
+      utilization,
+      statusLabel: errored.length > 0 ? "Attention needed" : running.length > 0 ? "Live mission" : "Standing by",
+    };
+  }, [agents]);
+
+  const latestEvent = narrativeEvents[0];
+  const tickerEvents = narrativeEvents.slice(0, 6);
+
   /* ── Render ──────────────────────────────────────────────────── */
 
   if (loading) {
@@ -1022,6 +1398,15 @@ export default function FleetVisualizationPage() {
         <div className="flex items-center gap-2">
           <Button
             ghost
+            className={cn("h-7 px-2 text-[0.58rem] uppercase tracking-[0.12em]", directorMode && "border border-fuchsia-300/30 bg-fuchsia-300/10 text-fuchsia-100")}
+            aria-pressed={directorMode}
+            aria-label={directorMode ? "Disable director mode" : "Enable director mode"}
+            onClick={() => setDirectorMode((enabled) => !enabled)}
+          >
+            Director
+          </Button>
+          <Button
+            ghost
             size="icon"
             className="h-7 w-7"
             aria-label={paused ? "Resume animation" : "Pause animation"}
@@ -1050,33 +1435,127 @@ export default function FleetVisualizationPage() {
         </div>
       </div>
 
-      <div className={cn("relative select-none overflow-auto rounded-lg border border-midground/20 bg-background-base/60 p-2 sm:p-4", fullscreen && "fixed inset-4 z-50")}>
-        <div className="mx-auto mb-3 flex max-w-[1260px] flex-col gap-3 rounded-md border border-midground/15 bg-background-base/55 px-3 py-2 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h2 className="font-mondwest text-[0.8rem] uppercase tracking-[0.16em] text-foreground">
-              Fleet orchestration map
-            </h2>
-            <p className="mt-1 text-[0.62rem] text-text-tertiary">
-              Pipeline: intake → plan → build  |  Specialized: review → comms → media  |  Terminal: error, completed
-            </p>
-          </div>
-          <div className="flex flex-wrap gap-2 text-[0.58rem] uppercase tracking-[0.12em] text-text-secondary">
-            <span className="rounded-full border border-midground/20 bg-midground/10 px-2 py-1">{agents.length} agents</span>
-            <span className="rounded-full border border-cyan-400/25 bg-cyan-400/10 px-2 py-1">{agents.filter((a) => a.status === "running").length} running</span>
-            <span className="rounded-full border border-red-400/25 bg-red-400/10 px-2 py-1">{agents.filter((a) => a.status === "error").length} needs attention</span>
-          </div>
+      <div className={cn("relative select-none overflow-auto rounded-lg border border-midground/20 bg-background-base/60 p-2 sm:p-4", fullscreen && "fixed inset-4 z-50 bg-background-base/95 p-4 shadow-[0_0_80px_rgba(167,139,250,0.22)] backdrop-blur-xl")}>
+        <div className="mx-auto mb-3 grid max-w-[1260px] gap-3 lg:grid-cols-[minmax(0,1.45fr)_minmax(320px,0.85fr)]">
+          <section className="relative overflow-hidden rounded-lg border border-fuchsia-300/20 bg-gradient-to-br from-fuchsia-500/10 via-background-base/70 to-emerald-400/10 px-4 py-3 shadow-[0_0_34px_rgba(167,139,250,0.08)]" aria-label="Current fleet mission">
+            <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-fuchsia-300/70 to-transparent" />
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="min-w-0">
+                <p className="text-[0.58rem] uppercase tracking-[0.2em] text-fuchsia-200/80">{fleetSummary.statusLabel}</p>
+                <h2 className="mt-1 font-mondwest text-lg uppercase tracking-[0.14em] text-foreground sm:text-2xl">
+                  {fleetSummary.currentAction}
+                </h2>
+                <p className="mt-1 max-w-2xl truncate text-[0.72rem] text-text-secondary">
+                  {fleetSummary.active ? `${fleetSummary.active.title} · ${workstationLabel(fleetSummary.active.workstationId)}` : "Hermes is ready for the next orchestration."}
+                </p>
+              </div>
+              <div className="rounded-md border border-emerald-300/25 bg-black/35 px-3 py-2 text-right">
+                <p className="text-[0.56rem] uppercase tracking-[0.18em] text-emerald-200/75">Phase</p>
+                <p className="font-mondwest text-xl uppercase tracking-[0.12em] text-emerald-200">{fleetSummary.activePhase}</p>
+              </div>
+            </div>
+            <div className="mt-3 flex flex-wrap gap-2 text-[0.58rem] uppercase tracking-[0.12em] text-text-secondary">
+              <span className="rounded-full border border-midground/20 bg-midground/10 px-2 py-1">{agents.length} agents</span>
+              <span className="rounded-full border border-cyan-400/25 bg-cyan-400/10 px-2 py-1">{fleetSummary.running} running</span>
+              <span className="rounded-full border border-red-400/25 bg-red-400/10 px-2 py-1">{fleetSummary.errored} needs attention</span>
+              <span className="rounded-full border border-emerald-400/25 bg-emerald-400/10 px-2 py-1">{fleetSummary.completed} completed</span>
+              <span className="rounded-full border border-fuchsia-300/25 bg-fuchsia-300/10 px-2 py-1">{fleetSummary.utilization}% utilization</span>
+              <span className="rounded-full border border-yellow-300/20 bg-yellow-300/10 px-2 py-1">hot: {fleetSummary.hotStation?.label ?? "none"}</span>
+              <span className="rounded-full border border-fuchsia-300/25 bg-fuchsia-300/10 px-2 py-1">{directorMode ? "director mode" : "operator view"}</span>
+            </div>
+
+            <div className="mt-4" aria-label="Mission phase progress">
+              <div className="mb-2 flex items-center justify-between gap-2 text-[0.52rem] uppercase tracking-[0.16em] text-text-tertiary">
+                <span>Mission phase rail</span>
+                <span>{fleetSummary.activePhase}</span>
+              </div>
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-8">
+                {MISSION_PHASES.map((phase, index) => {
+                  const isActive = phase === fleetSummary.activePhase;
+                  const count = fleetSummary.phaseCounts[phase] ?? 0;
+                  return (
+                    <div
+                      key={phase}
+                      className={cn(
+                        "relative overflow-hidden rounded-md border bg-black/25 px-2 py-2",
+                        isActive ? "border-emerald-300/45 shadow-[0_0_24px_rgba(52,211,153,0.16)]" : count > 0 ? "border-fuchsia-300/25" : "border-midground/15",
+                      )}
+                    >
+                      <div className={cn("absolute inset-x-0 top-0 h-px", isActive ? "bg-emerald-300/80" : "bg-fuchsia-300/25")} />
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={cn("text-[0.5rem] uppercase tracking-[0.12em]", isActive ? "text-emerald-100" : "text-text-tertiary")}>{String(index + 1).padStart(2, "0")}</span>
+                        <span className={cn("h-1.5 w-1.5 rounded-full", isActive ? "bg-emerald-300" : count > 0 ? "bg-fuchsia-300" : "bg-slate-600")} />
+                      </div>
+                      <p className={cn("mt-1 truncate font-mondwest text-[0.68rem] uppercase tracking-[0.12em]", isActive ? "text-emerald-100" : "text-foreground/75")}>{phase}</p>
+                      <p className="mt-0.5 text-[0.52rem] uppercase tracking-[0.1em] text-text-tertiary">{count} agent{count === 1 ? "" : "s"}</p>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </section>
+
+          <aside className="rounded-lg border border-midground/15 bg-background-base/65 p-3" aria-label="Latest fleet event">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <p className="font-mondwest text-[0.68rem] uppercase tracking-[0.16em] text-foreground">Narrative feed</p>
+              <p className="text-[0.56rem] uppercase tracking-[0.14em] text-text-tertiary">public-safe</p>
+            </div>
+            {latestEvent ? (
+              <div className={cn("rounded-md border bg-black/25 p-2", narrativeStyles(latestEvent.kind).border)}>
+                <div className="flex items-center gap-2">
+                  <span className={cn("h-2 w-2 rounded-full", narrativeStyles(latestEvent.kind).dot)} />
+                  <p className={cn("truncate text-[0.72rem] font-semibold", narrativeStyles(latestEvent.kind).text)}>{latestEvent.title}</p>
+                </div>
+                <div className="mt-1 flex flex-wrap gap-1 text-[0.52rem] uppercase tracking-[0.12em] text-text-tertiary">
+                  <span>{narrativeKindLabel(latestEvent.kind)}</span>
+                  <span>·</span>
+                  <span>{phaseForWorkstation(latestEvent.workstationId)}</span>
+                  <span>·</span>
+                  <span>{relativeEventAge(latestEvent.timestamp)}</span>
+                </div>
+                <p className="mt-1 line-clamp-2 text-[0.62rem] text-text-secondary">{latestEvent.detail}</p>
+              </div>
+            ) : (
+              <p className="rounded-md border border-midground/15 bg-black/20 p-2 text-[0.62rem] text-text-tertiary">
+                Waiting for the first fleet event.
+              </p>
+            )}
+          </aside>
         </div>
 
         <canvas
           ref={canvasRef}
-          className="mx-auto h-auto w-full cursor-crosshair"
+          className="mx-auto h-auto w-full cursor-crosshair rounded-lg border border-fuchsia-300/10 bg-black shadow-[0_0_48px_rgba(52,211,153,0.08)]"
           style={{ maxWidth: `${CANVAS_W}px`, padding: 0 }}
           onMouseMove={handleCanvasMouseMove}
           onMouseLeave={handleCanvasMouseLeave}
           onClick={handleCanvasClick}
           role="img"
-          aria-label={`Fleet map showing ${agents.length} agents across 8 workstations in a neon transit-board layout`}
+          aria-label={`Fleet map showing ${agents.length} agents across 8 workstations: ${fleetSummary.running} running, ${fleetSummary.errored} needing attention, ${fleetSummary.completed} completed`}
         />
+
+        <section className="mx-auto mt-3 max-w-[1260px] overflow-hidden rounded-lg border border-cyan-300/15 bg-black/45 px-3 py-2 shadow-[0_0_28px_rgba(34,211,238,0.06)]" aria-label="High signal fleet event ticker">
+          <div className="flex items-center gap-3">
+            <span className="shrink-0 rounded-full border border-cyan-300/25 bg-cyan-300/10 px-2 py-1 font-mondwest text-[0.56rem] uppercase tracking-[0.14em] text-cyan-100">
+              Live ticker
+            </span>
+            <div className="flex min-w-0 flex-1 flex-wrap gap-2 text-[0.58rem] text-text-secondary">
+              {tickerEvents.length > 0 ? tickerEvents.map((event) => {
+                const styles = narrativeStyles(event.kind);
+                return (
+                  <span key={`ticker-${event.id}`} className={cn("inline-flex max-w-full items-center gap-1.5 rounded-full border bg-background-base/50 px-2 py-1", styles.border)}>
+                    <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", styles.dot)} />
+                    <span className={cn("shrink-0 uppercase tracking-[0.12em]", styles.text)}>{narrativeKindLabel(event.kind)}</span>
+                    <span className="min-w-0 truncate text-text-tertiary">{event.title}</span>
+                    <span className="shrink-0 text-text-tertiary/70">{relativeEventAge(event.timestamp)}</span>
+                  </span>
+                );
+              }) : (
+                <span className="text-text-tertiary">Waiting for Fleet Map activity.</span>
+              )}
+            </div>
+          </div>
+        </section>
 
         {hoveredAgent && (
           <div
@@ -1124,6 +1603,12 @@ export default function FleetVisualizationPage() {
         <span className="flex items-center gap-1">
           <span className="h-2 w-2 rounded-full bg-gray-400" /> Stale
         </span>
+        <span className="flex items-center gap-1">
+          <span className="h-2 w-2 rounded-full bg-yellow-300" /> Handoff
+        </span>
+        <span className="flex items-center gap-1">
+          <span className="h-2 w-2 rounded-full bg-fuchsia-300" /> Mission
+        </span>
         {prefersReducedMotion && (
           <span className="flex items-center gap-1 text-yellow-400/70">
             <span className="h-2 w-2 rounded-full bg-yellow-400/50" /> Reduced motion
@@ -1140,6 +1625,50 @@ export default function FleetVisualizationPage() {
           </span>
         )}
       </div>
+
+      <section className="mt-4 rounded-lg border border-midground/15 bg-background-base/45 p-3" aria-label="Fleet narrative event timeline">
+        <div className="mb-3 flex items-center justify-between gap-3">
+          <div>
+            <h2 className="font-mondwest text-[0.68rem] uppercase tracking-[0.16em] text-foreground">
+              Livestream event timeline
+            </h2>
+            <p className="mt-1 text-[0.58rem] text-text-tertiary">
+              Human-readable, public-safe story of what the fleet is doing.
+            </p>
+          </div>
+          <span className="rounded-full border border-fuchsia-300/20 bg-fuchsia-300/10 px-2 py-1 text-[0.56rem] uppercase tracking-[0.12em] text-fuchsia-100">
+            {narrativeEvents.length} events
+          </span>
+        </div>
+        <ol className="grid gap-2 md:grid-cols-2 xl:grid-cols-3">
+          {narrativeEvents.length > 0 ? narrativeEvents.map((event) => {
+            const styles = narrativeStyles(event.kind);
+            return (
+              <li key={event.id} className={cn("rounded-md border bg-black/20 p-2", styles.border)}>
+                <div className="flex items-start gap-2">
+                  <span className={cn("mt-1 h-2 w-2 shrink-0 rounded-full", styles.dot)} />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <p className={cn("truncate text-[0.66rem] font-semibold", styles.text)}>{event.title}</p>
+                      <span className="shrink-0 rounded-full border border-midground/15 bg-black/25 px-1.5 py-0.5 text-[0.48rem] uppercase tracking-[0.1em] text-text-tertiary">
+                        {narrativeKindLabel(event.kind)}
+                      </span>
+                    </div>
+                    <p className="mt-0.5 line-clamp-2 text-[0.6rem] text-text-secondary">{event.detail}</p>
+                    <p className="mt-1 text-[0.54rem] uppercase tracking-[0.12em] text-text-tertiary">
+                      {phaseForWorkstation(event.workstationId)} · {relativeEventAge(event.timestamp)} · {new Date(event.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })}
+                    </p>
+                  </div>
+                </div>
+              </li>
+            );
+          }) : (
+            <li className="rounded-md border border-midground/15 bg-black/20 p-3 text-[0.62rem] text-text-tertiary">
+              Waiting for Fleet Map activity to generate the first narrative card.
+            </li>
+          )}
+        </ol>
+      </section>
 
       <nav className="mt-4 rounded-lg border border-midground/15 bg-background-base/40 p-3" aria-label="Fleet agents">
         <div className="mb-2 flex items-center justify-between gap-3">
