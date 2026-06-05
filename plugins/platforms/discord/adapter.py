@@ -30,6 +30,7 @@ _DISCORD_COMMAND_SYNC_STATE_SUBDIR = "gateway"
 _DISCORD_COMMAND_SYNC_STATE_FILENAME = "discord_command_sync_state.json"
 _DISCORD_COMMAND_SYNC_MUTATION_INTERVAL_SECONDS = 4.5
 _DISCORD_COMMAND_SYNC_MAX_RATE_LIMIT_SLEEP_SECONDS = 30.0
+_DISCORD_COMMAND_SYNC_DEFAULT_MAX_COMMANDS = 80
 
 try:
     import discord
@@ -1089,6 +1090,28 @@ class DiscordAdapter(BasePlatformAdapter):
     def _command_sync_mutation_interval_seconds(self) -> float:
         return _DISCORD_COMMAND_SYNC_MUTATION_INTERVAL_SECONDS
 
+    def _command_sync_max_commands(self) -> int:
+        raw = (
+            self.config.extra.get("slash_command_max_commands")
+            or self.config.extra.get("command_sync_max_commands")
+            or os.getenv("DISCORD_COMMAND_SYNC_MAX_COMMANDS")
+            or _DISCORD_COMMAND_SYNC_DEFAULT_MAX_COMMANDS
+        )
+        try:
+            limit = int(raw)
+        except (TypeError, ValueError):
+            logger.warning(
+                "[%s] Invalid Discord command sync max %r; falling back to %d",
+                self.name,
+                raw,
+                _DISCORD_COMMAND_SYNC_DEFAULT_MAX_COMMANDS,
+            )
+            return _DISCORD_COMMAND_SYNC_DEFAULT_MAX_COMMANDS
+        # Discord's hard cap is 100 global commands. Keep the configured value
+        # in a sane range so production sync fails closed before it can wedge
+        # the app at the API limit.
+        return max(1, min(limit, 100))
+
     async def _sleep_between_command_sync_mutations(self) -> None:
         interval = self._command_sync_mutation_interval_seconds()
         if interval > 0:
@@ -1274,7 +1297,14 @@ class DiscordAdapter(BasePlatformAdapter):
         }
 
     async def _safe_sync_slash_commands(self) -> Dict[str, int]:
-        """Diff existing global commands and only mutate the commands that changed."""
+        """Diff existing global commands and only mutate changed commands.
+
+        Discord hard-limits global application commands to 100. If an app is
+        already wedged at the cap, creating/upserting before deleting stale
+        commands fails with error 30032 and prevents convergence. This sync
+        therefore fails closed when the desired set exceeds a configurable
+        budget and deletes stale commands before any creates/recreates.
+        """
         if not self._client:
             return {
                 "total": 0,
@@ -1295,6 +1325,14 @@ class DiscordAdapter(BasePlatformAdapter):
             (int(payload.get("type", 1) or 1), str(payload.get("name", "") or "").lower()): payload
             for payload in desired_payloads
         }
+        max_commands = self._command_sync_max_commands()
+        if len(desired_by_key) > max_commands:
+            raise RuntimeError(
+                f"Discord slash command sync aborted: desired command count "
+                f"{len(desired_by_key)} exceeds configured budget {max_commands}. "
+                "Group commands or raise DISCORD_COMMAND_SYNC_MAX_COMMANDS explicitly."
+            )
+
         existing_commands = await tree.fetch_commands()
         existing_by_key = {
             (
@@ -1320,8 +1358,18 @@ class DiscordAdapter(BasePlatformAdapter):
             mutation_count += 1
             return result
 
+        stale_existing = {
+            key: current for key, current in existing_by_key.items()
+            if key not in desired_by_key
+        }
+        for key, current in stale_existing.items():
+            await mutate(http.delete_global_command, app_id, current.id)
+            existing_by_key.pop(key, None)
+            deleted += 1
+
+        pending_recreates: list[tuple[Dict[str, Any], Any]] = []
         for key, desired in desired_by_key.items():
-            current = existing_by_key.pop(key, None)
+            current = existing_by_key.get(key)
             if current is None:
                 await mutate(http.upsert_global_command, app_id, desired)
                 created += 1
@@ -1335,17 +1383,19 @@ class DiscordAdapter(BasePlatformAdapter):
                 continue
 
             if self._patchable_app_command_payload(current_existing_payload) == self._patchable_app_command_payload(desired):
-                await mutate(http.delete_global_command, app_id, current.id)
-                await mutate(http.upsert_global_command, app_id, desired)
-                recreated += 1
+                pending_recreates.append((desired, current))
                 continue
 
             await mutate(http.edit_global_command, app_id, current.id, desired)
             updated += 1
 
-        for current in existing_by_key.values():
+        # Recreate non-patchable drifts in two phases. Deleting all first frees
+        # slots before any upsert, which prevents 100-command cap deadlocks.
+        for _desired, current in pending_recreates:
             await mutate(http.delete_global_command, app_id, current.id)
-            deleted += 1
+        for desired, _current in pending_recreates:
+            await mutate(http.upsert_global_command, app_id, desired)
+            recreated += 1
 
         return {
             "total": len(desired_payloads),

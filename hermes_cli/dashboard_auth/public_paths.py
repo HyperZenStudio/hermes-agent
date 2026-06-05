@@ -46,4 +46,7 @@ PUBLIC_API_PATHS: frozenset[str] = frozenset({
     # Read-only theme + plugin manifests for the dashboard skin engine.
     "/api/dashboard/themes",
     "/api/dashboard/plugins",
+    # Watchdog attention queue — read-only aggregated health from cron scripts.
+    # No bodies, no session content, no secrets. Same risk profile as /api/status.
+    "/api/plugins/mission-control/system/attention-queue",
 })

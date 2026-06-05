@@ -456,6 +456,176 @@ async def test_safe_sync_slash_commands_only_mutates_diffs():
     fake_http.upsert_global_command.assert_awaited_once_with(999, desired_created)
     fake_http.delete_global_command.assert_awaited_once_with(999, 13)
 
+    assert fake_http.delete_global_command.await_args_list[0].args == (999, 13)
+    assert fake_http.upsert_global_command.await_args_list[0].args == (999, desired_created)
+
+
+@pytest.mark.asyncio
+async def test_safe_sync_slash_commands_fails_closed_when_desired_exceeds_budget(monkeypatch):
+    adapter = DiscordAdapter(PlatformConfig(enabled=True, token="test-token"))
+    monkeypatch.setattr(adapter, "_command_sync_max_commands", lambda: 1)
+
+    class _DesiredCommand:
+        def __init__(self, name):
+            self.name = name
+
+        def to_dict(self, tree):
+            assert tree is not None
+            return {"name": self.name, "description": f"Run {self.name}", "type": 1, "options": []}
+
+    fake_tree = SimpleNamespace(
+        get_commands=lambda: [_DesiredCommand("one"), _DesiredCommand("two")],
+        fetch_commands=AsyncMock(return_value=[]),
+    )
+    fake_http = SimpleNamespace(
+        upsert_global_command=AsyncMock(),
+        edit_global_command=AsyncMock(),
+        delete_global_command=AsyncMock(),
+    )
+    adapter._client = SimpleNamespace(
+        tree=fake_tree,
+        http=fake_http,
+        application_id=999,
+        user=SimpleNamespace(id=999),
+    )
+
+    with pytest.raises(RuntimeError, match="desired command count 2 exceeds configured budget 1"):
+        await adapter._safe_sync_slash_commands()
+
+    fake_tree.fetch_commands.assert_not_awaited()
+    fake_http.upsert_global_command.assert_not_awaited()
+    fake_http.edit_global_command.assert_not_awaited()
+    fake_http.delete_global_command.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_safe_sync_slash_commands_deletes_stale_before_creating():
+    adapter = DiscordAdapter(PlatformConfig(enabled=True, token="test-token"))
+    calls = []
+
+    class _DesiredCommand:
+        def __init__(self, payload):
+            self._payload = payload
+
+        def to_dict(self, tree):
+            assert tree is not None
+            return dict(self._payload)
+
+    class _ExistingCommand:
+        def __init__(self, command_id, payload):
+            self.id = command_id
+            self.name = payload["name"]
+            self.type = SimpleNamespace(value=payload["type"])
+            self._payload = payload
+
+        def to_dict(self):
+            return {
+                "id": self.id,
+                "application_id": 999,
+                **self._payload,
+                "name_localizations": {},
+                "description_localizations": {},
+            }
+
+    desired_created = {"name": "new-command", "description": "Create me", "type": 1, "options": []}
+    existing_stale = _ExistingCommand(
+        44,
+        {"name": "stale-command", "description": "Delete me", "type": 1, "options": []},
+    )
+
+    async def delete_global_command(app_id, command_id):
+        calls.append(("delete", app_id, command_id))
+
+    async def upsert_global_command(app_id, payload):
+        calls.append(("upsert", app_id, payload["name"]))
+
+    fake_tree = SimpleNamespace(
+        get_commands=lambda: [_DesiredCommand(desired_created)],
+        fetch_commands=AsyncMock(return_value=[existing_stale]),
+    )
+    fake_http = SimpleNamespace(
+        upsert_global_command=AsyncMock(side_effect=upsert_global_command),
+        edit_global_command=AsyncMock(),
+        delete_global_command=AsyncMock(side_effect=delete_global_command),
+    )
+    adapter._client = SimpleNamespace(
+        tree=fake_tree,
+        http=fake_http,
+        application_id=999,
+        user=SimpleNamespace(id=999),
+    )
+
+    summary = await adapter._safe_sync_slash_commands()
+
+    assert summary["deleted"] == 1
+    assert summary["created"] == 1
+    assert calls == [("delete", 999, 44), ("upsert", 999, "new-command")]
+
+
+@pytest.mark.asyncio
+async def test_safe_sync_slash_commands_batches_recreate_deletes_before_upserts():
+    adapter = DiscordAdapter(PlatformConfig(enabled=True, token="test-token"))
+    calls = []
+
+    class _DesiredCommand:
+        def __init__(self, payload):
+            self._payload = payload
+
+        def to_dict(self, tree):
+            return dict(self._payload)
+
+    class _ExistingCommand:
+        def __init__(self, command_id, payload):
+            self.id = command_id
+            self.name = payload["name"]
+            self.type = SimpleNamespace(value=payload["type"])
+            self._payload = payload
+
+        def to_dict(self):
+            return {
+                "id": self.id,
+                "application_id": 999,
+                **self._payload,
+                "name_localizations": {},
+                "description_localizations": {},
+            }
+
+    desired = [
+        {"name": "one", "description": "One", "type": 1, "options": [], "contexts": [0, 1]},
+        {"name": "two", "description": "Two", "type": 1, "options": [], "contexts": [0, 1]},
+    ]
+    existing = [
+        _ExistingCommand(11, {**desired[0], "contexts": [0]}),
+        _ExistingCommand(22, {**desired[1], "contexts": [0]}),
+    ]
+
+    async def delete_global_command(app_id, command_id):
+        calls.append(("delete", command_id))
+
+    async def upsert_global_command(app_id, payload):
+        calls.append(("upsert", payload["name"]))
+
+    fake_tree = SimpleNamespace(
+        get_commands=lambda: [_DesiredCommand(payload) for payload in desired],
+        fetch_commands=AsyncMock(return_value=existing),
+    )
+    fake_http = SimpleNamespace(
+        upsert_global_command=AsyncMock(side_effect=upsert_global_command),
+        edit_global_command=AsyncMock(),
+        delete_global_command=AsyncMock(side_effect=delete_global_command),
+    )
+    adapter._client = SimpleNamespace(
+        tree=fake_tree,
+        http=fake_http,
+        application_id=999,
+        user=SimpleNamespace(id=999),
+    )
+
+    summary = await adapter._safe_sync_slash_commands()
+
+    assert summary["recreated"] == 2
+    assert calls == [("delete", 11), ("delete", 22), ("upsert", "one"), ("upsert", "two")]
+
 
 @pytest.mark.asyncio
 async def test_safe_sync_slash_commands_recreates_metadata_only_diffs():
