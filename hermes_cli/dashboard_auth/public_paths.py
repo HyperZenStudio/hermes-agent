@@ -46,4 +46,32 @@ PUBLIC_API_PATHS: frozenset[str] = frozenset({
     # Read-only theme + plugin manifests for the dashboard skin engine.
     "/api/dashboard/themes",
     "/api/dashboard/plugins",
+    # ── Mission Control plugin endpoints ─────────────────────────────
+    # Read-only fleet/system observability. These endpoints aggregate
+    # session-derived data (no raw session content, no secrets) and are
+    # fetched by the Mission Control plugin SPA. Authenticated via
+    # loopback token in the default configuration; when auth gating is
+    # enabled, the SPA bootstraps them after login.
+    "/api/plugins/mission-control/system/projects",
+    "/api/plugins/mission-control/system/health",
+    "/api/plugins/mission-control/system/activity",
+    "/api/plugins/mission-control/system/cron",
+    "/api/plugins/mission-control/system/cron-detail",
+    "/api/plugins/mission-control/system/skills",
+    "/api/plugins/mission-control/system/chart",
+    "/api/plugins/mission-control/system/pipeline",
+    "/api/plugins/mission-control/system/gbrain",
+    "/api/plugins/mission-control/system/gbrain/facts",
+    "/api/plugins/mission-control/system/gbrain/prune-suggestions",
+    "/api/plugins/mission-control/system/gbrain/stats",
+    "/api/plugins/mission-control/system/doctor",
+    "/api/plugins/mission-control/system/tools",
+    "/api/plugins/mission-control/system/profiles",
+    "/api/plugins/mission-control/system/session-stats",
+    "/api/plugins/mission-control/system/analytics",
+    "/api/plugins/mission-control/system/kanban",
+    "/api/plugins/mission-control/system/model-health",
+    "/api/plugins/mission-control/fleet/tree",
+    "/api/plugins/mission-control/fleet/summary",
+    "/api/plugins/mission-control/fleet/efficiency",
 })

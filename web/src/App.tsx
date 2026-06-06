@@ -30,6 +30,7 @@ import {
   Globe,
   Heart,
   KeyRound,
+  Map as MapIcon,
   Menu,
   MessageSquare,
   Package,
@@ -82,6 +83,7 @@ import ChannelsPage from "@/pages/ChannelsPage";
 import WebhooksPage from "@/pages/WebhooksPage";
 import SystemPage from "@/pages/SystemPage";
 import ChatPage from "@/pages/ChatPage";
+import FleetVisualizationPage from "@/pages/FleetVisualizationPage";
 import { LanguageSwitcher } from "@/components/LanguageSwitcher";
 import { ThemeSwitcher } from "@/components/ThemeSwitcher";
 import { useI18n } from "@/i18n";
@@ -139,6 +141,7 @@ const BUILTIN_ROUTES_CORE: Record<string, ComponentType> = {
   "/config": ConfigPage,
   "/env": EnvPage,
   "/docs": DocsPage,
+  "/fleet-map": FleetVisualizationPage,
 };
 
 // Route placeholder for /chat.  The persistent ChatPage host (rendered
@@ -155,6 +158,11 @@ const BUILTIN_NAV_REST: NavItem[] = [
     labelKey: "sessions",
     label: "Sessions",
     icon: MessageSquare,
+  },
+  {
+    path: "/fleet-map",
+    label: "Fleet Map",
+    icon: MapIcon,
   },
   {
     path: "/analytics",
@@ -211,6 +219,7 @@ const ICON_MAP: Record<string, ComponentType<{ className?: string }>> = {
   Star,
   Code,
   Eye,
+  MapIcon,
 };
 
 function resolveIcon(name: string): ComponentType<{ className?: string }> {

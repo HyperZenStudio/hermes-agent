@@ -79,6 +79,7 @@ export const uk: Translations = {
       plugins: "Плагіни",
       sessions: "Сесії",
       skills: "Навички",
+      fleetMap: "Fleet Map",
     },
     modelToolsSheetSubtitle: "та інструменти",
     modelToolsSheetTitle: "Модель",

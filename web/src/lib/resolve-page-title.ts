@@ -13,6 +13,7 @@ const BUILTIN: Record<string, keyof Translations["app"]["nav"]> = {
   "/config": "config",
   "/env": "keys",
   "/docs": "documentation",
+  "/fleet-map": "fleetMap",
 };
 
 export function resolvePageTitle(

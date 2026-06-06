@@ -79,6 +79,7 @@ export const es: Translations = {
       plugins: "Complementos",
       sessions: "Sesiones",
       skills: "Habilidades",
+      fleetMap: "Fleet Map",
     },
     modelToolsSheetSubtitle: "y herramientas",
     modelToolsSheetTitle: "Modelo",

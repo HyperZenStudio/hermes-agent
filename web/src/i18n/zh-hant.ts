@@ -79,6 +79,7 @@ export const zhHant: Translations = {
       plugins: "外掛管理",
       sessions: "工作階段",
       skills: "技能",
+      fleetMap: "Fleet Map",
     },
     modelToolsSheetSubtitle: "與工具",
     modelToolsSheetTitle: "模型",
