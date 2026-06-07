@@ -63,6 +63,7 @@ interface FleetAgent {
   session_id?: string;
   tip_id?: string;
   title?: string;
+  preview?: string;
   model?: string;
   status?: string;
   current_tool?: string;
@@ -678,6 +679,8 @@ export default function FleetVisualizationPage() {
   const prevAgentSummary = useRef("");
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
   const [prefersHighContrast, setPrefersHighContrast] = useState(false);
+  const [forceAnimate, setForceAnimate] = useState(false);
+  const effectiveReducedMotion = prefersReducedMotion && !forceAnimate;
   const [renderTick, setRenderTick] = useState(0);
   const [selectedStation, setSelectedStation] = useState<WorkstationType | null>(null);
   const [hoveredStation, setHoveredStation] = useState<WorkstationType | null>(null);
@@ -748,7 +751,7 @@ export default function FleetVisualizationPage() {
 
         flat.push({
           id,
-          title: node.title || id.slice(0, 8) || "Agent",
+          title: node.title || node.preview?.slice(0, 40) || id.slice(0, 8) || "Agent",
           model: node.model || "?",
           status,
           currentTool,
@@ -804,7 +807,7 @@ export default function FleetVisualizationPage() {
           };
         }
         if (prevAgent && prevAgent.workstationId !== agent.workstationId) {
-          const path = prefersReducedMotion
+          const path = effectiveReducedMotion
             ? []
             : buildTransitionPath(prevAgent, agent, walkableGrid);
           return { ...agent, x: prevAgent.x, y: prevAgent.y, path, pathIndex: 0, animProgress: 0, spawnTime: prevAgent.spawnTime };
@@ -825,7 +828,7 @@ export default function FleetVisualizationPage() {
       setError(String(e));
       setLoading(false);
     }
-  }, [prefersReducedMotion, walkableGrid]);
+  }, [effectiveReducedMotion, walkableGrid]);
 
   useEffect(() => {
     const initialLoad = window.setTimeout(() => void loadFleet(), 0);
@@ -866,7 +869,7 @@ export default function FleetVisualizationPage() {
       ctx.fillStyle = "#000000";
       ctx.fillRect(0, 0, CANVAS_W, CANVAS_H);
 
-      if (!prefersReducedMotion) {
+      if (!effectiveReducedMotion) {
         // Director-mode ambient field: deliberately dim so semantic packets stay dominant.
         const drift = now / 1800;
         for (let i = 0; i < 54; i++) {
@@ -1013,7 +1016,7 @@ export default function FleetVisualizationPage() {
         const toWs = wsById.get(conn.to);
         if (fromWs && toWs) {
           const traffic = connectorTraffic.get(`${conn.from}→${conn.to}`) ?? 0;
-          drawConnector(ctx, fromWs, toWs, conn.label, conn.variant, now, prefersReducedMotion, traffic);
+          drawConnector(ctx, fromWs, toWs, conn.label, conn.variant, now, effectiveReducedMotion, traffic);
         }
       }
 
@@ -1069,6 +1072,21 @@ export default function FleetVisualizationPage() {
       ctx.fillText(`Hot station: ${hottestStation ? hottestStation.label : "none"}`.slice(0, 54), 804, 740);
       ctx.restore();
 
+      // Idle fleet overlay — if no running agents, show subtle central watermark
+      if (runningCount === 0 && frameAgents.length > 0) {
+        ctx.save();
+        ctx.globalAlpha = 0.12 + Math.sin(now / 3000) * 0.03;
+        ctx.fillStyle = "#a78bfa";
+        ctx.font = "bold 32px 'JetBrains Mono', 'Fira Code', monospace";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText("NO ACTIVE MISSIONS", CANVAS_W / 2, CANVAS_H / 2 - 10);
+        ctx.font = "12px 'JetBrains Mono', 'Fira Code', monospace";
+        ctx.fillStyle = "#64748b";
+        ctx.fillText(`${frameAgents.length} agents in terminal state`, CANVAS_W / 2, CANVAS_H / 2 + 22);
+        ctx.restore();
+      }
+
       // ── Per-station agent data for richer displays ──────────────
       const stationAgents = new Map<WorkstationType, AgentSprite[]>();
       const stationModels = new Map<WorkstationType, Map<string, number>>();
@@ -1098,7 +1116,7 @@ export default function FleetVisualizationPage() {
         ctx.strokeStyle = ws.color + (prefersHighContrast ? "CC" : isHotStation ? "88" : "40");
         ctx.lineWidth = prefersHighContrast ? 2.5 : isHotStation ? 2 : 1.5;
 
-        if (!prefersReducedMotion && stationCount > 0 && (ws.id === "error" || isHotStation || isLatestEventStation)) {
+        if (!effectiveReducedMotion && stationCount > 0 && (ws.id === "error" || isHotStation || isLatestEventStation)) {
           ctx.shadowColor = ws.color;
           ctx.shadowBlur = 18 + Math.sin(now / 800) * 6;
         }
@@ -1121,12 +1139,13 @@ export default function FleetVisualizationPage() {
           ctx.stroke();
           ctx.shadowColor = "transparent";
           ctx.shadowBlur = 0;
-          // Click hint text
-          ctx.fillStyle = ws.color + "CC";
-          ctx.font = "8px 'JetBrains Mono', 'Fira Code', monospace";
+          // Click hint text — brighter and pulsing
+          const pulseAlpha = 0.6 + Math.sin(now / 600) * 0.3;
+          ctx.fillStyle = ws.color + Math.round(pulseAlpha * 255).toString(16).padStart(2, "0");
+          ctx.font = "bold 9px 'JetBrains Mono', 'Fira Code', monospace";
           ctx.textAlign = "center";
           ctx.textBaseline = "bottom";
-          ctx.fillText("click for details", ws.x + ws.w / 2, ws.y - 4);
+          ctx.fillText("click for station detail", ws.x + ws.w / 2, ws.y - 6);
           ctx.textAlign = "left";
           ctx.textBaseline = "middle";
         }
@@ -1221,11 +1240,14 @@ export default function FleetVisualizationPage() {
             ctx.fillText(`+${moreCount} more`, ws.x + 12, moreY + 2);
           }
         } else {
-          ctx.fillStyle = "rgba(148,163,184,0.25)";
+          // Empty station — show a subtle "available" state
+          ctx.fillStyle = "rgba(148,163,184,0.15)";
           ctx.font = "9px 'JetBrains Mono', 'Fira Code', monospace";
           ctx.textAlign = "center";
           ctx.textBaseline = "middle";
-          ctx.fillText("no agents", ws.x + ws.w / 2, BODY_TOP + BODY_H / 2);
+          ctx.fillText("available", ws.x + ws.w / 2, BODY_TOP + BODY_H / 2 - 7);
+          ctx.fillStyle = "rgba(148,163,184,0.08)";
+          ctx.fillText("—", ws.x + ws.w / 2, BODY_TOP + BODY_H / 2 + 9);
         }
 
         // --- Footer: tool indicator + model bar ---
@@ -1293,7 +1315,7 @@ export default function FleetVisualizationPage() {
         if (stationCount > 0) {
           const bx = ws.x + ws.w - 16;
           const by = ws.y + 16;
-          if (runningHere.length > 0 && !prefersReducedMotion) {
+          if (runningHere.length > 0 && !effectiveReducedMotion) {
             ctx.strokeStyle = ws.color + "66";
             ctx.lineWidth = 1.5;
             ctx.beginPath();
@@ -1335,7 +1357,7 @@ export default function FleetVisualizationPage() {
         }
       }
 
-      const speed = prefersReducedMotion ? Infinity : AGENT_SPEED * (dt / 16.667);
+      const speed = effectiveReducedMotion ? Infinity : AGENT_SPEED * (dt / 16.667);
 
       for (const agent of frameAgents) {
         if (!paused && agent.path.length > 0 && agent.pathIndex < agent.path.length) {
@@ -1424,7 +1446,7 @@ export default function FleetVisualizationPage() {
         ctx.fill();
 
         // Chain spawn animation — expanding ring for new agents (<5s old)
-        if (!prefersReducedMotion && agent.spawnTime > 0) {
+        if (!effectiveReducedMotion && agent.spawnTime > 0) {
           const age = (now - agent.spawnTime) / 1000;
           if (age < 5) {
             const spawnProgress = age / 5; // 0 → 1 over 5 seconds
@@ -1484,7 +1506,7 @@ export default function FleetVisualizationPage() {
         }
 
         // Running pulse
-        if (agent.status === "running" && !prefersReducedMotion) {
+        if (agent.status === "running" && !effectiveReducedMotion) {
           const pulseR = iconSize + 4 + Math.sin(now / 400 + agent.id.charCodeAt(0) * 0.1) * 3;
           ctx.strokeStyle = color + "40";
           ctx.lineWidth = 1;
@@ -1494,7 +1516,7 @@ export default function FleetVisualizationPage() {
         }
 
         // Idle fade ring for stale agents
-        if (agent.status === "stale" && agent.idleSeconds > 300 && !prefersReducedMotion) {
+        if (agent.status === "stale" && agent.idleSeconds > 300 && !effectiveReducedMotion) {
           const idleR = iconSize + 6 + Math.min(agent.idleSeconds / 600, 1) * 8;
           ctx.strokeStyle = "rgba(100,116,139,0.2)";
           ctx.lineWidth = 0.8;
@@ -1578,14 +1600,14 @@ export default function FleetVisualizationPage() {
         }
       }
 
-      if (!prefersReducedMotion) {
+      if (!effectiveReducedMotion) {
         animFrame.current = requestAnimationFrame(draw);
       }
     }
 
     draw();
     return () => cancelAnimationFrame(animFrame.current);
-  }, [paused, prefersReducedMotion, prefersHighContrast, directorMode, renderTick]);
+  }, [paused, effectiveReducedMotion, prefersHighContrast, directorMode, renderTick]);
 
   /* ── Screen reader announcements ─────────────────────────────── */
 
@@ -1714,6 +1736,7 @@ export default function FleetVisualizationPage() {
       return stationCounts[ws.id] > stationCounts[best.id] ? ws : best;
     }, null);
     const utilization = agents.length === 0 ? 0 : Math.round((running.length / agents.length) * 100);
+    const fleetCost = agents.reduce((sum, a) => sum + (a.cost || 0), 0);
     return {
       running: running.length,
       errored: errored.length,
@@ -1725,6 +1748,7 @@ export default function FleetVisualizationPage() {
       phaseCounts,
       stationCounts,
       utilization,
+      fleetCost,
       statusLabel: errored.length > 0 ? "Attention needed" : running.length > 0 ? "Live mission" : "Standing by",
     };
   }, [agents]);
@@ -1782,6 +1806,18 @@ export default function FleetVisualizationPage() {
           >
             Director
           </Button>
+          {prefersReducedMotion && (
+            <Button
+              ghost
+              className={cn("h-7 px-2 text-[0.58rem] uppercase tracking-[0.12em]", forceAnimate && "border border-cyan-300/30 bg-cyan-300/10 text-cyan-100")}
+              aria-pressed={forceAnimate}
+              aria-label={forceAnimate ? "Respect OS motion preference" : "Force animate (override OS)"}
+              onClick={() => setForceAnimate((f) => !f)}
+              title="Override OS reduced-motion preference"
+            >
+              Animate
+            </Button>
+          )}
           <Button
             ghost
             size="icon"
@@ -1845,6 +1881,9 @@ export default function FleetVisualizationPage() {
             <span className="text-[0.58rem] text-yellow-300/80">
               hot: <span className="font-semibold">{fleetSummary.hotStation?.label ?? "—"}</span>
             </span>
+            <span className="text-[0.58rem] text-amber-300/70">
+              💰 <span className="font-semibold">${fleetSummary.fleetCost.toFixed(2)}</span>
+            </span>
             {/* Phase indicator */}
             <span className="ml-auto text-[0.58rem] uppercase tracking-[0.14em] text-emerald-200/70">
               {fleetSummary.activePhase}
@@ -1907,9 +1946,14 @@ export default function FleetVisualizationPage() {
           <span className="flex items-center gap-1 text-text-tertiary/70">
             Click a station card for detail view
           </span>
-          {prefersReducedMotion && (
+          {effectiveReducedMotion && (
             <span className="flex items-center gap-1 text-yellow-400/70">
               <span className="h-2 w-2 rounded-full bg-yellow-400/50" /> Reduced motion
+            </span>
+          )}
+          {forceAnimate && (
+            <span className="flex items-center gap-1 text-cyan-300/80">
+              <span className="h-2 w-2 rounded-full bg-cyan-300" /> Force animate
             </span>
           )}
           {prefersHighContrast && (
