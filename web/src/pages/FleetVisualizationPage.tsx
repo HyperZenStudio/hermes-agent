@@ -47,6 +47,15 @@ interface AgentSprite {
   toolCalls: number;
   cost: number;
   sessionUrl: string;
+  /** Enriched from fleet API for richer station displays */
+  depth: number;
+  role: "orchestrator" | "leaf" | "unknown";
+  idleSeconds: number;
+  attentionLevel: "alert" | "watch" | "normal";
+  /** True if this agent's conversation was compacted/compressed */
+  compressed: boolean;
+  /** Timestamp when this agent was first seen (for spawn animation) */
+  spawnTime: number;
 }
 
 interface FleetAgent {
@@ -63,6 +72,10 @@ interface FleetAgent {
   estimated_cost_usd?: number;
   actual_cost_usd?: number;
   children?: FleetAgent[];
+  depth?: number;
+  role?: string;
+  idle_seconds?: number;
+  attention_level?: string;
 }
 
 type NarrativeEventKind = "mission" | "handoff" | "tool" | "error" | "complete" | "idle";
@@ -507,6 +520,23 @@ const CONNECTORS: Connector[] = [
   { from: "media", to: "idle", label: "done", variant: "flow" },
 ];
 
+function drawDiamond(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number) {
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - r);
+  ctx.lineTo(cx + r * 0.75, cy);
+  ctx.lineTo(cx, cy + r);
+  ctx.lineTo(cx - r * 0.75, cy);
+  ctx.closePath();
+}
+
+function drawTriangle(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number, _now: number) {
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - r);
+  ctx.lineTo(cx + r * 0.87, cy + r * 0.5);
+  ctx.lineTo(cx - r * 0.87, cy + r * 0.5);
+  ctx.closePath();
+}
+
 function drawConnector(
   ctx: CanvasRenderingContext2D,
   fromWs: Workstation,
@@ -515,6 +545,7 @@ function drawConnector(
   variant: "pipeline" | "flow",
   now: number,
   prefersReducedMotion: boolean,
+  traffic: number = 0,
 ) {
   const isPipeline = variant === "pipeline";
   const from = isPipeline
@@ -580,33 +611,40 @@ function drawConnector(
   ctx.closePath();
   ctx.fill();
 
-  // Moving signal packet: the signature moment, skipped for reduced motion.
+  // Moving signal packets — show N packets when agents are traversing
   if (!prefersReducedMotion) {
-    const phase = ((now / (isPipeline ? 1700 : 2400)) + (label.length * 0.071)) % 1;
-    const segment = Math.min(points.length - 2, Math.floor(phase * (points.length - 1)));
-    const local = phase * (points.length - 1) - segment;
-    const a = points[segment];
-    const b = points[segment + 1];
-    const px = a.x + (b.x - a.x) * local;
-    const py = a.y + (b.y - a.y) * local;
-    const pulse = ctx.createRadialGradient(px, py, 0, px, py, isPipeline ? 16 : 11);
-    pulse.addColorStop(0, "rgba(52,211,153,0.95)");
-    pulse.addColorStop(0.42, toWs.color + "E6");
-    pulse.addColorStop(1, "transparent");
-    ctx.fillStyle = pulse;
-    ctx.beginPath();
-    ctx.arc(px, py, isPipeline ? 16 : 11, 0, Math.PI * 2);
-    ctx.fill();
+    const packetCount = Math.max(1, traffic > 0 ? Math.min(traffic, 5) : 1);
+    for (let pi = 0; pi < packetCount; pi++) {
+      const offset = pi * (1 / packetCount);
+      const phase = ((now / (isPipeline ? 1700 : 2400)) + (label.length * 0.071) + offset) % 1;
+      const segment = Math.min(points.length - 2, Math.floor(phase * (points.length - 1)));
+      const local = phase * (points.length - 1) - segment;
+      const aPt = points[segment];
+      const bPt = points[segment + 1];
+      const px = aPt.x + (bPt.x - aPt.x) * local;
+      const py = aPt.y + (bPt.y - aPt.y) * local;
+      const packetAlpha = traffic > 0 ? 0.95 : 0.7;
+      const packetSize = (isPipeline ? 16 : 11) * (traffic > 1 ? 0.8 : 1);
+      const pulse = ctx.createRadialGradient(px, py, 0, px, py, packetSize);
+      pulse.addColorStop(0, `rgba(52,211,153,${packetAlpha})`);
+      pulse.addColorStop(0.42, toWs.color + "E6");
+      pulse.addColorStop(1, "transparent");
+      ctx.fillStyle = pulse;
+      ctx.beginPath();
+      ctx.arc(px, py, packetSize, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
 
-  // Edge label pill — neon themed
+  // Edge label pill — neon themed, glows when traffic present
   const labelX = isPipeline ? from.x + (midX - from.x) / 2 : (from.x + to.x) / 2;
   const labelY = isPipeline ? from.y - 20 : (from.y + to.y) / 2;
+  const displayLabel = traffic > 0 ? `${traffic}→` : label;
   ctx.font = "bold 10px 'JetBrains Mono', 'Fira Code', monospace";
-  const labelW = ctx.measureText(label).width + 18;
-  ctx.fillStyle = "#080808";
-  ctx.strokeStyle = "#34d39966";
-  ctx.lineWidth = 1.2;
+  const labelW = ctx.measureText(displayLabel).width + 18;
+  ctx.fillStyle = traffic > 0 ? "#0a0a0a" : "#080808";
+  ctx.strokeStyle = traffic > 0 ? "#34d399aa" : "#34d39966";
+  ctx.lineWidth = traffic > 0 ? 1.5 : 1.2;
   ctx.beginPath();
   ctx.roundRect(labelX - labelW / 2, labelY - 10, labelW, 20, 10);
   ctx.fill();
@@ -614,7 +652,7 @@ function drawConnector(
   ctx.fillStyle = "#34d399";
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillText(label, labelX, labelY);
+  ctx.fillText(displayLabel, labelX, labelY);
 
   ctx.restore();
 }
@@ -641,6 +679,9 @@ export default function FleetVisualizationPage() {
   const [prefersReducedMotion, setPrefersReducedMotion] = useState(false);
   const [prefersHighContrast, setPrefersHighContrast] = useState(false);
   const [renderTick, setRenderTick] = useState(0);
+  const [selectedStation, setSelectedStation] = useState<WorkstationType | null>(null);
+  const [hoveredStation, setHoveredStation] = useState<WorkstationType | null>(null);
+  const hoveredStationRef = useRef<WorkstationType | null>(null);
 
   useEffect(() => {
     const reducedQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -722,6 +763,12 @@ export default function FleetVisualizationPage() {
           toolCalls: node.tool_call_count || 0,
           cost,
           sessionUrl: `/control#fleet:${id}`,
+          depth: node.depth ?? depth,
+          role: (node.role === "orchestrator" || node.role === "leaf") ? node.role : depth === 0 ? "orchestrator" : "leaf",
+          idleSeconds: node.idle_seconds ?? 0,
+          attentionLevel: (node.attention_level === "alert" || node.attention_level === "watch") ? node.attention_level : "normal",
+          compressed: (node as any).compressed === true || (node as any).is_compressed === true,
+          spawnTime: 0,
         });
 
         if (node.children) {
@@ -735,6 +782,7 @@ export default function FleetVisualizationPage() {
         walk(tree, 0);
       }
 
+      const now = Date.now();
       const prevMap = new Map(agentsRef.current.map((a) => [a.id, a]));
       const nextAgents = flat.map((agent) => {
         const prevAgent = prevMap.get(agent.id);
@@ -752,15 +800,16 @@ export default function FleetVisualizationPage() {
             path: prevAgent.path,
             pathIndex: prevAgent.pathIndex,
             animProgress: prevAgent.animProgress,
+            spawnTime: prevAgent.spawnTime,
           };
         }
         if (prevAgent && prevAgent.workstationId !== agent.workstationId) {
           const path = prefersReducedMotion
             ? []
             : buildTransitionPath(prevAgent, agent, walkableGrid);
-          return { ...agent, x: prevAgent.x, y: prevAgent.y, path, pathIndex: 0, animProgress: 0 };
+          return { ...agent, x: prevAgent.x, y: prevAgent.y, path, pathIndex: 0, animProgress: 0, spawnTime: prevAgent.spawnTime };
         }
-        return agent;
+        return { ...agent, spawnTime: prevAgent?.spawnTime ?? now };
       });
       const newEvents = createNarrativeEvents(prevMap, nextAgents, hasFleetSnapshot.current);
       if (newEvents.length > 0) {
@@ -938,10 +987,34 @@ export default function FleetVisualizationPage() {
 
       // Draw connectors before stations (behind station boxes)
       const wsById = new Map(WORKSTATIONS.map((ws) => [ws.id, ws]));
+      // Compute connector throughput
+      const connectorTraffic = new Map<string, number>();
+      for (const conn of CONNECTORS) {
+        connectorTraffic.set(`${conn.from}→${conn.to}`, 0);
+      }
+      const currentAgents = agentsRef.current;
+      for (const agent of currentAgents) {
+        if (agent.path.length > 0 && agent.pathIndex > 0 && agent.pathIndex < agent.path.length) {
+          for (const conn of CONNECTORS) {
+            const fromWs = wsById.get(conn.from);
+            const toWs = wsById.get(conn.to);
+            if (!fromWs || !toWs) continue;
+            const prevMap2 = new Map(currentAgents.map(a => [a.id, a]));
+            const prev = prevMap2.get(agent.id);
+            if (prev && prev.workstationId === conn.from && agent.workstationId === conn.to) {
+              const key = `${conn.from}→${conn.to}`;
+              connectorTraffic.set(key, (connectorTraffic.get(key) ?? 0) + 1);
+            }
+          }
+        }
+      }
       for (const conn of CONNECTORS) {
         const fromWs = wsById.get(conn.from);
         const toWs = wsById.get(conn.to);
-        if (fromWs && toWs) drawConnector(ctx, fromWs, toWs, conn.label, conn.variant, now, prefersReducedMotion);
+        if (fromWs && toWs) {
+          const traffic = connectorTraffic.get(`${conn.from}→${conn.to}`) ?? 0;
+          drawConnector(ctx, fromWs, toWs, conn.label, conn.variant, now, prefersReducedMotion, traffic);
+        }
       }
 
       const frameAgents = agentsRef.current;
@@ -996,16 +1069,35 @@ export default function FleetVisualizationPage() {
       ctx.fillText(`Hot station: ${hottestStation ? hottestStation.label : "none"}`.slice(0, 54), 804, 740);
       ctx.restore();
 
+      // ── Per-station agent data for richer displays ──────────────
+      const stationAgents = new Map<WorkstationType, AgentSprite[]>();
+      const stationModels = new Map<WorkstationType, Map<string, number>>();
       for (const ws of WORKSTATIONS) {
-        // Station card background — dark with color tint
-        ctx.fillStyle = ws.color + (prefersHighContrast ? "26" : "12");
-        ctx.strokeStyle = ws.color + (prefersHighContrast ? "CC" : "50");
-        ctx.lineWidth = prefersHighContrast ? 2.5 : 1.5;
+        stationAgents.set(ws.id, []);
+        stationModels.set(ws.id, new Map());
+      }
+      for (const agent of frameAgents) {
+        stationAgents.get(agent.workstationId)?.push(agent);
+        const modelMap = stationModels.get(agent.workstationId)!;
+        modelMap.set(agent.model, (modelMap.get(agent.model) ?? 0) + 1);
+      }
 
-        // Animated border glow for error and running stations (if agents present)
+      // ── Station Cards ────────────────────────────────────────────
+      for (const ws of WORKSTATIONS) {
         const stationCount = stationCounts.get(ws.id) ?? 0;
+        const agentsHere = stationAgents.get(ws.id) ?? [];
+        const modelMap = stationModels.get(ws.id) ?? new Map();
         const isLatestEventStation = latestCanvasEvent?.workstationId === ws.id && Date.now() - latestCanvasEvent.timestamp < 12_000;
         const isHotStation = hottestStation?.id === ws.id && stationCount > 0;
+        const maxAgents = Math.max(1, ...Array.from(stationCounts.values()));
+        const density = Math.min(1, stationCount / maxAgents);
+
+        // Density-graded fill
+        const fillAlpha = prefersHighContrast ? 0.26 : 0.08 + density * 0.14;
+        ctx.fillStyle = ws.color + Math.round(fillAlpha * 255).toString(16).padStart(2, "0");
+        ctx.strokeStyle = ws.color + (prefersHighContrast ? "CC" : isHotStation ? "88" : "40");
+        ctx.lineWidth = prefersHighContrast ? 2.5 : isHotStation ? 2 : 1.5;
+
         if (!prefersReducedMotion && stationCount > 0 && (ws.id === "error" || isHotStation || isLatestEventStation)) {
           ctx.shadowColor = ws.color;
           ctx.shadowBlur = 18 + Math.sin(now / 800) * 6;
@@ -1018,59 +1110,196 @@ export default function FleetVisualizationPage() {
         ctx.shadowColor = "transparent";
         ctx.shadowBlur = 0;
 
-        // Header strip
-        ctx.fillStyle = ws.color + (prefersHighContrast ? "1E" : "0E");
-        ctx.beginPath();
-        ctx.roundRect(ws.x + 1, ws.y + 1, ws.w - 2, 38, [12, 12, 0, 0]);
-        ctx.fill();
-
-        // Label
-        ctx.fillStyle = prefersHighContrast ? "#ffffff" : ws.color;
-        ctx.font = "bold 12px 'JetBrains Mono', 'Fira Code', monospace";
-        ctx.textAlign = "center";
-        ctx.textBaseline = "middle";
-        ctx.fillText(ws.label, ws.x + ws.w / 2, ws.y + 22);
-
-        // Emoji — big, center of card body
-        ctx.font = "36px sans-serif";
-        ctx.textBaseline = "middle";
-        ctx.fillText(ws.emoji, ws.x + ws.w / 2, ws.y + ws.h * 0.62);
-
-        // Caption
-        ctx.font = "10px 'JetBrains Mono', 'Fira Code', monospace";
-        ctx.fillStyle = prefersHighContrast ? "rgba(255,255,255,0.78)" : "rgba(167,139,250,0.60)";
-        ctx.fillText(ws.caption, ws.x + ws.w / 2, ws.y + ws.h - 20);
-
-        if (isLatestEventStation) {
-          const badgeText = narrativeKindLabel(latestCanvasEvent.kind).toUpperCase();
-          const badgeW = ctx.measureText(badgeText).width + 18;
-          const badgeX = ws.x + 14;
-          const badgeY = ws.y + ws.h - 48;
-          ctx.fillStyle = latestCanvasEvent.kind === "error" ? "rgba(239,68,68,0.90)" : "rgba(217,70,239,0.74)";
-          ctx.strokeStyle = "rgba(255,255,255,0.22)";
-          ctx.lineWidth = 1;
+        // Hover highlight
+        if (hoveredStationRef.current === ws.id) {
+          ctx.strokeStyle = ws.color + "CC";
+          ctx.lineWidth = 3;
+          ctx.shadowColor = ws.color + "66";
+          ctx.shadowBlur = 12;
           ctx.beginPath();
-          ctx.roundRect(badgeX, badgeY, badgeW, 22, 11);
-          ctx.fill();
+          ctx.roundRect(ws.x - 2, ws.y - 2, ws.w + 4, ws.h + 4, 14);
           ctx.stroke();
-          ctx.fillStyle = "#ffffff";
-          ctx.font = "bold 9px 'JetBrains Mono', 'Fira Code', monospace";
+          ctx.shadowColor = "transparent";
+          ctx.shadowBlur = 0;
+          // Click hint text
+          ctx.fillStyle = ws.color + "CC";
+          ctx.font = "8px 'JetBrains Mono', 'Fira Code', monospace";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "bottom";
+          ctx.fillText("click for details", ws.x + ws.w / 2, ws.y - 4);
           ctx.textAlign = "left";
           ctx.textBaseline = "middle";
-          ctx.fillText(badgeText, badgeX + 9, badgeY + 11);
-          if (!prefersReducedMotion) {
-            ctx.strokeStyle = ws.color + "88";
-            ctx.lineWidth = 2;
+        }
+
+        // --- Header strip with emoji + label + sparkline ---
+        const HEADER_H = 36;
+        ctx.fillStyle = ws.color + (prefersHighContrast ? "26" : "10");
+        ctx.beginPath();
+        ctx.roundRect(ws.x + 1, ws.y + 1, ws.w - 2, HEADER_H, [12, 12, 0, 0]);
+        ctx.fill();
+
+        ctx.font = "14px sans-serif";
+        ctx.textAlign = "left";
+        ctx.textBaseline = "middle";
+        ctx.fillText(ws.emoji, ws.x + 12, ws.y + HEADER_H / 2);
+
+        ctx.fillStyle = prefersHighContrast ? "#ffffff" : ws.color;
+        ctx.font = "bold 11px 'JetBrains Mono', 'Fira Code', monospace";
+        ctx.fillText(ws.label, ws.x + 32, ws.y + HEADER_H / 2);
+
+        // Sparkline dots
+        const recentTools = agentsHere
+          .filter(a => a.currentTool && a.currentTool !== "thinking")
+          .slice(0, 5)
+          .map(a => a.currentTool);
+        const sparkX = ws.x + ws.w - 66;
+        const sparkY = ws.y + HEADER_H / 2;
+        for (let i = 0; i < 5; i++) {
+          const dotX = sparkX + i * 10;
+          const hasTool = i < recentTools.length;
+          const runningAgent = agentsHere.find(a => a.status === "running" && a.currentTool === recentTools[i]);
+          ctx.fillStyle = hasTool
+            ? (runningAgent ? "#22d3ee" : ws.color + "88")
+            : "rgba(255,255,255,0.08)";
+          ctx.beginPath();
+          ctx.arc(dotX, sparkY, 2.5, 0, Math.PI * 2);
+          ctx.fill();
+        }
+
+        // --- Body: agent roster ---
+        const BODY_TOP = ws.y + HEADER_H + 6;
+        const BODY_H = ws.h - HEADER_H - 32;
+        const sortedAgents = [...agentsHere].sort((a, b) => {
+          const prio: Record<string, number> = { running: 0, error: 1, stale: 2, completed: 3 };
+          return (prio[a.status] ?? 4) - (prio[b.status] ?? 4);
+        });
+
+        if (sortedAgents.length > 0) {
+          const maxRows = Math.floor(BODY_H / 16);
+          const displayAgents = sortedAgents.slice(0, maxRows);
+          const moreCount = sortedAgents.length - displayAgents.length;
+
+          ctx.textAlign = "left";
+          ctx.textBaseline = "top";
+          for (let i = 0; i < displayAgents.length; i++) {
+            const agent = displayAgents[i];
+            const rowY = BODY_TOP + i * 16;
+            const shortName = agent.title.slice(0, 20) + (agent.title.length > 20 ? "…" : "");
+
+            ctx.fillStyle =
+              agent.status === "running" ? "#22d3ee" :
+              agent.status === "error" ? "#ef4444" :
+              agent.status === "completed" ? "#34d399" : "#64748b";
             ctx.beginPath();
-            ctx.roundRect(ws.x - 8, ws.y - 8, ws.w + 16, ws.h + 16, 16);
-            ctx.stroke();
+            ctx.arc(ws.x + 12, rowY + 5, 3.5, 0, Math.PI * 2);
+            ctx.fill();
+
+            if (agent.role === "orchestrator") {
+              ctx.fillStyle = "rgba(167,139,250,0.7)";
+              ctx.font = "8px sans-serif";
+              ctx.fillText("⬡", ws.x + 20, rowY + 1);
+            }
+
+            ctx.fillStyle = agent.status === "running" ? "rgba(226,232,240,0.9)" :
+                            agent.status === "error" ? "rgba(252,165,165,0.9)" : "rgba(148,163,184,0.7)";
+            ctx.font = "9px 'JetBrains Mono', 'Fira Code', monospace";
+            const nameX = agent.role === "orchestrator" ? 32 : 20;
+            ctx.fillText(shortName, ws.x + nameX, rowY + 2);
+
+            ctx.fillStyle = "rgba(148,163,184,0.45)";
+            ctx.font = "7px 'JetBrains Mono', 'Fira Code', monospace";
+            ctx.textAlign = "right";
+            const modelShort = agent.model.split("/").pop()?.slice(0, 8) ?? agent.model.slice(0, 8);
+            ctx.fillText(modelShort, ws.x + ws.w - 10, rowY + 2);
+            ctx.textAlign = "left";
+          }
+
+          if (moreCount > 0) {
+            const moreY = BODY_TOP + displayAgents.length * 16;
+            ctx.fillStyle = "rgba(148,163,184,0.4)";
+            ctx.font = "8px 'JetBrains Mono', 'Fira Code', monospace";
+            ctx.fillText(`+${moreCount} more`, ws.x + 12, moreY + 2);
+          }
+        } else {
+          ctx.fillStyle = "rgba(148,163,184,0.25)";
+          ctx.font = "9px 'JetBrains Mono', 'Fira Code', monospace";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText("no agents", ws.x + ws.w / 2, BODY_TOP + BODY_H / 2);
+        }
+
+        // --- Footer: tool indicator + model bar ---
+        const FOOTER_Y = ws.y + ws.h - 26;
+        const runningHere = agentsHere.filter(a => a.status === "running");
+        if (runningHere.length > 0) {
+          const toolLabel = friendlyToolName(runningHere[0].currentTool || "working");
+          ctx.fillStyle = "rgba(34,211,238,0.7)";
+          ctx.font = "8px 'JetBrains Mono', 'Fira Code', monospace";
+          ctx.textAlign = "left";
+          ctx.textBaseline = "middle";
+          ctx.fillText(toolLabel.slice(0, 28), ws.x + 12, FOOTER_Y);
+        } else if (stationCount > 0) {
+          ctx.fillStyle = "rgba(148,163,184,0.4)";
+          ctx.font = "8px 'JetBrains Mono', 'Fira Code', monospace";
+          ctx.textAlign = "left";
+          ctx.textBaseline = "middle";
+          ctx.fillText(stationCount === 1 ? "1 agent idle" : `${stationCount} agents idle`, ws.x + 12, FOOTER_Y);
+        }
+
+        // Model distribution mini-bar
+        if (modelMap.size > 0) {
+          const barW = ws.w - 30;
+          const barH = 4;
+          const barX = ws.x + 15;
+          const barY = FOOTER_Y + 10;
+          const totalModels = Array.from(modelMap.values()).reduce((s, v) => s + v, 0);
+          const modelColors = ["#22d3ee", "#a78bfa", "#34d399", "#f472b6", "#fbbf24", "#ef4444"];
+          let barCursor = barX;
+          let ci = 0;
+          for (const [, count] of modelMap) {
+            const segW = Math.max(3, (count / totalModels) * barW);
+            ctx.fillStyle = modelColors[ci % modelColors.length];
+            ctx.fillRect(barCursor, barY, segW, barH);
+            barCursor += segW;
+            ci++;
           }
         }
 
-        // Agent count badge
+        // Cost burn rate — right side of footer
+        if (stationCount > 0) {
+          const totalStationCost = agentsHere.reduce((sum, a) => sum + (a.cost || 0), 0);
+          const costText = totalStationCost > 0 ? `$${totalStationCost.toFixed(2)}` : "";
+          const compressCount = agentsHere.filter(a => a.compressed).length;
+          if (costText) {
+            ctx.fillStyle = "rgba(251,191,36,0.6)";
+            ctx.font = "7px 'JetBrains Mono', 'Fira Code', monospace";
+            ctx.textAlign = "right";
+            ctx.textBaseline = "middle";
+            ctx.fillText(costText, ws.x + ws.w - 12, FOOTER_Y);
+            ctx.textAlign = "left";
+          }
+          // Compression badge
+          if (compressCount > 0) {
+            ctx.fillStyle = "rgba(148,163,184,0.5)";
+            ctx.font = "7px 'JetBrains Mono', 'Fira Code', monospace";
+            ctx.textAlign = "right";
+            ctx.textBaseline = "middle";
+            ctx.fillText(`📦${compressCount}`, ws.x + ws.w - (costText ? 56 : 12), FOOTER_Y);
+            ctx.textAlign = "left";
+          }
+        }
+
+        // --- Dual badge ---
         if (stationCount > 0) {
           const bx = ws.x + ws.w - 16;
           const by = ws.y + 16;
+          if (runningHere.length > 0 && !prefersReducedMotion) {
+            ctx.strokeStyle = ws.color + "66";
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.arc(bx, by, 16 + Math.sin(now / 600) * 2, 0, Math.PI * 2);
+            ctx.stroke();
+          }
           ctx.fillStyle = ws.color;
           ctx.beginPath();
           ctx.arc(bx, by, 14, 0, Math.PI * 2);
@@ -1079,8 +1308,30 @@ export default function FleetVisualizationPage() {
           ctx.lineWidth = 2;
           ctx.stroke();
           ctx.fillStyle = "#ffffff";
-          ctx.font = "bold 12px sans-serif";
+          ctx.font = "bold 11px sans-serif";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
           ctx.fillText(String(stationCount), bx, by);
+        }
+
+        // Narrative badge
+        if (isLatestEventStation && latestCanvasEvent) {
+          const badgeText = narrativeKindLabel(latestCanvasEvent.kind).toUpperCase();
+          ctx.font = "bold 7px 'JetBrains Mono', 'Fira Code', monospace";
+          const badgeW = ctx.measureText(badgeText).width + 14;
+          const badgeX = ws.x + 12;
+          const badgeY = ws.y + ws.h - 10;
+          ctx.fillStyle = latestCanvasEvent.kind === "error" ? "rgba(239,68,68,0.85)" : "rgba(217,70,239,0.70)";
+          ctx.strokeStyle = "rgba(255,255,255,0.18)";
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.roundRect(badgeX, badgeY - 10, badgeW, 16, 8);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = "#ffffff";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(badgeText, badgeX + badgeW / 2, badgeY - 2);
         }
       }
 
@@ -1144,6 +1395,26 @@ export default function FleetVisualizationPage() {
           ctx.setLineDash([]);
         }
 
+        // Attention level ring
+        if (agent.attentionLevel === "alert") {
+          ctx.strokeStyle = "#ef444480";
+          ctx.lineWidth = 1.5;
+          ctx.setLineDash([2, 3]);
+          ctx.beginPath();
+          ctx.arc(agent.x, agent.y, glowSize + 4, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        } else if (agent.attentionLevel === "watch") {
+          ctx.strokeStyle = "#fbbf2466";
+          ctx.lineWidth = 1;
+          ctx.setLineDash([1, 4]);
+          ctx.beginPath();
+          ctx.arc(agent.x, agent.y, glowSize + 3, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+
+        // Glow
         const gradient = ctx.createRadialGradient(agent.x, agent.y, 0, agent.x, agent.y, glowSize);
         gradient.addColorStop(0, color + "48");
         gradient.addColorStop(1, "transparent");
@@ -1152,24 +1423,86 @@ export default function FleetVisualizationPage() {
         ctx.arc(agent.x, agent.y, glowSize, 0, Math.PI * 2);
         ctx.fill();
 
+        // Chain spawn animation — expanding ring for new agents (<5s old)
+        if (!prefersReducedMotion && agent.spawnTime > 0) {
+          const age = (now - agent.spawnTime) / 1000;
+          if (age < 5) {
+            const spawnProgress = age / 5; // 0 → 1 over 5 seconds
+            const spawnR = glowSize + 4 + spawnProgress * 18;
+            const spawnAlpha = 0.6 * (1 - spawnProgress);
+            ctx.strokeStyle = color + Math.round(spawnAlpha * 255).toString(16).padStart(2, "0");
+            ctx.lineWidth = 2 * (1 - spawnProgress * 0.6);
+            ctx.setLineDash([4, 4]);
+            ctx.beginPath();
+            ctx.arc(agent.x, agent.y, spawnR, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.setLineDash([]);
+            // Small spark particles
+            if (spawnProgress < 0.5 && agent.depth > 0) {
+              const sparkAlpha = spawnAlpha * 0.7;
+              ctx.fillStyle = color + Math.round(sparkAlpha * 255).toString(16).padStart(2, "0");
+              for (let s = 0; s < 3; s++) {
+                const sparkAngle = (now / 200 + s * 2.1) % (Math.PI * 2);
+                const sparkDist = spawnR + 3 + Math.sin(now / 300 + s) * 4;
+                ctx.beginPath();
+                ctx.arc(
+                  agent.x + Math.cos(sparkAngle) * sparkDist,
+                  agent.y + Math.sin(sparkAngle) * sparkDist,
+                  1.2, 0, Math.PI * 2,
+                );
+                ctx.fill();
+              }
+            }
+          }
+        }
+
+        // Role-differentiated shape
         ctx.fillStyle = color;
-        ctx.beginPath();
-        ctx.arc(agent.x, agent.y, iconSize, 0, Math.PI * 2);
-        ctx.fill();
+        if (agent.role === "orchestrator") {
+          drawDiamond(ctx, agent.x, agent.y, iconSize + 1);
+          ctx.fill();
+          ctx.strokeStyle = prefersHighContrast ? "#000000" : "#fff";
+          ctx.lineWidth = prefersHighContrast ? 2.5 : 1.2;
+          drawDiamond(ctx, agent.x, agent.y, iconSize + 3);
+          ctx.stroke();
+        } else if (agent.status === "error") {
+          drawTriangle(ctx, agent.x, agent.y, iconSize + 1, now);
+          ctx.fill();
+          ctx.strokeStyle = prefersHighContrast ? "#000000" : "#fff";
+          ctx.lineWidth = prefersHighContrast ? 2.5 : 1.2;
+          drawTriangle(ctx, agent.x, agent.y, iconSize + 3, now);
+          ctx.stroke();
+        } else {
+          ctx.beginPath();
+          ctx.arc(agent.x, agent.y, iconSize, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.strokeStyle = prefersHighContrast ? "#000000" : "#fff";
+          ctx.lineWidth = prefersHighContrast ? 2.5 : 1.5;
+          ctx.beginPath();
+          ctx.arc(agent.x, agent.y, iconSize + 2, 0, Math.PI * 2);
+          ctx.stroke();
+        }
 
-        ctx.strokeStyle = prefersHighContrast ? "#000000" : "#fff";
-        ctx.lineWidth = prefersHighContrast ? 2.5 : 1.5;
-        ctx.beginPath();
-        ctx.arc(agent.x, agent.y, iconSize + 2, 0, Math.PI * 2);
-        ctx.stroke();
-
+        // Running pulse
         if (agent.status === "running" && !prefersReducedMotion) {
-          const pulseR = iconSize + 3 + Math.sin(now / 400) * 2;
+          const pulseR = iconSize + 4 + Math.sin(now / 400 + agent.id.charCodeAt(0) * 0.1) * 3;
           ctx.strokeStyle = color + "40";
           ctx.lineWidth = 1;
           ctx.beginPath();
           ctx.arc(agent.x, agent.y, pulseR, 0, Math.PI * 2);
           ctx.stroke();
+        }
+
+        // Idle fade ring for stale agents
+        if (agent.status === "stale" && agent.idleSeconds > 300 && !prefersReducedMotion) {
+          const idleR = iconSize + 6 + Math.min(agent.idleSeconds / 600, 1) * 8;
+          ctx.strokeStyle = "rgba(100,116,139,0.2)";
+          ctx.lineWidth = 0.8;
+          ctx.setLineDash([2, 6]);
+          ctx.beginPath();
+          ctx.arc(agent.x, agent.y, idleR, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.setLineDash([]);
         }
 
         if (directorMode && (stationCount <= 8 || agent.status === "error")) {
@@ -1195,29 +1528,41 @@ export default function FleetVisualizationPage() {
         ctx.globalAlpha = 1;
       }
 
+      // ── Redraw station headers + badges over agents ───────────
       for (const ws of WORKSTATIONS) {
         const count = stationCounts.get(ws.id) ?? 0;
+        const HEADER_H = 36;
 
-        // Redraw station header (over agents)
-        ctx.fillStyle = ws.color + (prefersHighContrast ? "1E" : "0E");
+        // Redraw header strip over agents
+        ctx.fillStyle = ws.color + (prefersHighContrast ? "26" : "10");
         ctx.beginPath();
-        ctx.roundRect(ws.x + 1, ws.y + 1, ws.w - 2, 38, [12, 12, 0, 0]);
+        ctx.roundRect(ws.x + 1, ws.y + 1, ws.w - 2, HEADER_H, [12, 12, 0, 0]);
         ctx.fill();
 
-        ctx.fillStyle = prefersHighContrast ? "#ffffff" : ws.color;
-        ctx.font = "bold 12px 'JetBrains Mono', 'Fira Code', monospace";
-        ctx.textAlign = "center";
+        // Redraw emoji icon
+        ctx.font = "14px sans-serif";
+        ctx.textAlign = "left";
         ctx.textBaseline = "middle";
-        ctx.fillText(ws.label, ws.x + ws.w / 2, ws.y + 22);
+        ctx.fillText(ws.emoji, ws.x + 12, ws.y + HEADER_H / 2);
 
-        ctx.font = "10px 'JetBrains Mono', 'Fira Code', monospace";
-        ctx.fillStyle = prefersHighContrast ? "rgba(255,255,255,0.78)" : "rgba(167,139,250,0.60)";
-        ctx.fillText(ws.caption, ws.x + ws.w / 2, ws.y + ws.h - 20);
+        // Redraw label
+        ctx.fillStyle = prefersHighContrast ? "#ffffff" : ws.color;
+        ctx.font = "bold 11px 'JetBrains Mono', 'Fira Code', monospace";
+        ctx.fillText(ws.label, ws.x + 32, ws.y + HEADER_H / 2);
 
         // Redraw count badge
         if (count > 0) {
           const bx = ws.x + ws.w - 16;
           const by = ws.y + 16;
+          const agentsHere = stationAgents.get(ws.id) ?? [];
+          const runningHere = agentsHere.filter(a => a.status === "running");
+          if (runningHere.length > 0 && !prefersReducedMotion) {
+            ctx.strokeStyle = ws.color + "66";
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.arc(bx, by, 16 + Math.sin(now / 600) * 2, 0, Math.PI * 2);
+            ctx.stroke();
+          }
           ctx.fillStyle = ws.color;
           ctx.beginPath();
           ctx.arc(bx, by, 14, 0, Math.PI * 2);
@@ -1226,7 +1571,9 @@ export default function FleetVisualizationPage() {
           ctx.lineWidth = 2;
           ctx.stroke();
           ctx.fillStyle = "#ffffff";
-          ctx.font = "bold 12px sans-serif";
+          ctx.font = "bold 11px sans-serif";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
           ctx.fillText(String(count), bx, by);
         }
       }
@@ -1277,10 +1624,48 @@ export default function FleetVisualizationPage() {
     }) ?? null;
   }, []);
 
+  /* ── Station hit detection ──────────────────────────────────── */
+
+  const getStationAtPoint = useCallback((clientX: number, clientY: number): WorkstationType | null => {
+    const rect = canvasRef.current?.getBoundingClientRect();
+    if (!rect) return null;
+    const scaleX = CANVAS_W / rect.width;
+    const scaleY = CANVAS_H / rect.height;
+    const mx = (clientX - rect.left) * scaleX;
+    const my = (clientY - rect.top) * scaleY;
+    for (const ws of WORKSTATIONS) {
+      if (mx >= ws.x && mx <= ws.x + ws.w && my >= ws.y && my <= ws.y + ws.h) {
+        return ws.id;
+      }
+    }
+    return null;
+  }, []);
+
+  const handleCanvasClick = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
+    // Station click takes priority over agent click
+    const stationHit = getStationAtPoint(e.clientX, e.clientY);
+    if (stationHit) {
+      setSelectedStation(stationHit);
+      return;
+    }
+    const agentHit = getAgentAtPoint(e.clientX, e.clientY);
+    if (agentHit) {
+      navigate(agentHit.sessionUrl);
+    }
+  }, [getAgentAtPoint, getStationAtPoint, navigate]);
+
   const handleCanvasMouseMove = useCallback(
     (e: React.MouseEvent<HTMLCanvasElement>) => {
       const rect = canvasRef.current?.getBoundingClientRect();
       if (!rect) return;
+      const stationHit = getStationAtPoint(e.clientX, e.clientY);
+      setHoveredStation(stationHit);
+      hoveredStationRef.current = stationHit;
+      if (stationHit && !hoveredAgent) {
+        // Show station cursor hint without agent tooltip
+        setHoveredAgent(null);
+        return;
+      }
       const hit = getAgentAtPoint(e.clientX, e.clientY);
       if (hit) {
         setHoveredAgent(hit);
@@ -1289,15 +1674,8 @@ export default function FleetVisualizationPage() {
         setHoveredAgent(null);
       }
     },
-    [getAgentAtPoint],
+    [getAgentAtPoint, getStationAtPoint, hoveredAgent],
   );
-
-  const handleCanvasClick = useCallback((e: React.MouseEvent<HTMLCanvasElement>) => {
-    const hit = getAgentAtPoint(e.clientX, e.clientY);
-    if (hit) {
-      navigate(hit.sessionUrl);
-    }
-  }, [getAgentAtPoint, navigate]);
 
   const handleCanvasMouseLeave = useCallback(() => setHoveredAgent(null), []);
 
@@ -1351,7 +1729,6 @@ export default function FleetVisualizationPage() {
     };
   }, [agents]);
 
-  const latestEvent = narrativeEvents[0];
   const tickerEvents = narrativeEvents.slice(0, 6);
 
   /* ── Render ──────────────────────────────────────────────────── */
@@ -1436,96 +1813,69 @@ export default function FleetVisualizationPage() {
       </div>
 
       <div className={cn("relative select-none overflow-auto rounded-lg border border-midground/20 bg-background-base/60 p-2 sm:p-4", fullscreen && "fixed inset-4 z-50 bg-background-base/95 p-4 shadow-[0_0_80px_rgba(167,139,250,0.22)] backdrop-blur-xl")}>
-        <div className="mx-auto mb-3 grid max-w-[1260px] gap-3 lg:grid-cols-[minmax(0,1.45fr)_minmax(320px,0.85fr)]">
-          <section className="relative overflow-hidden rounded-lg border border-fuchsia-300/20 bg-gradient-to-br from-fuchsia-500/10 via-background-base/70 to-emerald-400/10 px-4 py-3 shadow-[0_0_34px_rgba(167,139,250,0.08)]" aria-label="Current fleet mission">
-            <div className="absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-fuchsia-300/70 to-transparent" />
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="min-w-0">
-                <p className="text-[0.58rem] uppercase tracking-[0.2em] text-fuchsia-200/80">{fleetSummary.statusLabel}</p>
-                <h2 className="mt-1 font-mondwest text-lg uppercase tracking-[0.14em] text-foreground sm:text-2xl">
-                  {fleetSummary.currentAction}
-                </h2>
-                <p className="mt-1 max-w-2xl truncate text-[0.72rem] text-text-secondary">
-                  {fleetSummary.active ? `${fleetSummary.active.title} · ${workstationLabel(fleetSummary.active.workstationId)}` : "Hermes is ready for the next orchestration."}
-                </p>
-              </div>
-              <div className="rounded-md border border-emerald-300/25 bg-black/35 px-3 py-2 text-right">
-                <p className="text-[0.56rem] uppercase tracking-[0.18em] text-emerald-200/75">Phase</p>
-                <p className="font-mondwest text-xl uppercase tracking-[0.12em] text-emerald-200">{fleetSummary.activePhase}</p>
-              </div>
+        {/* ── Compact KPI Strip (60px) ────────────────────────── */}
+        <div className="mx-auto mb-2 max-w-[1260px]">
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-1 rounded-lg border border-fuchsia-300/15 bg-gradient-to-r from-fuchsia-500/8 via-background-base/60 to-emerald-400/8 px-4 py-1.5">
+            {/* Status label + live indicator */}
+            <div className="flex items-center gap-2">
+              <span className={cn(
+                "h-2 w-2 rounded-full animate-pulse",
+                fleetSummary.errored > 0 ? "bg-red-400" : fleetSummary.running > 0 ? "bg-cyan-400" : "bg-slate-500",
+              )} />
+              <span className="text-[0.58rem] uppercase tracking-[0.2em] text-fuchsia-200/80">
+                {fleetSummary.statusLabel}
+              </span>
             </div>
-            <div className="mt-3 flex flex-wrap gap-2 text-[0.58rem] uppercase tracking-[0.12em] text-text-secondary">
-              <span className="rounded-full border border-midground/20 bg-midground/10 px-2 py-1">{agents.length} agents</span>
-              <span className="rounded-full border border-cyan-400/25 bg-cyan-400/10 px-2 py-1">{fleetSummary.running} running</span>
-              <span className="rounded-full border border-red-400/25 bg-red-400/10 px-2 py-1">{fleetSummary.errored} needs attention</span>
-              <span className="rounded-full border border-emerald-400/25 bg-emerald-400/10 px-2 py-1">{fleetSummary.completed} completed</span>
-              <span className="rounded-full border border-fuchsia-300/25 bg-fuchsia-300/10 px-2 py-1">{fleetSummary.utilization}% utilization</span>
-              <span className="rounded-full border border-yellow-300/20 bg-yellow-300/10 px-2 py-1">hot: {fleetSummary.hotStation?.label ?? "none"}</span>
-              <span className="rounded-full border border-fuchsia-300/25 bg-fuchsia-300/10 px-2 py-1">{directorMode ? "director mode" : "operator view"}</span>
-            </div>
-
-            <div className="mt-4" aria-label="Mission phase progress">
-              <div className="mb-2 flex items-center justify-between gap-2 text-[0.52rem] uppercase tracking-[0.16em] text-text-tertiary">
-                <span>Mission phase rail</span>
-                <span>{fleetSummary.activePhase}</span>
-              </div>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4 xl:grid-cols-8">
-                {MISSION_PHASES.map((phase, index) => {
-                  const isActive = phase === fleetSummary.activePhase;
-                  const count = fleetSummary.phaseCounts[phase] ?? 0;
-                  return (
-                    <div
-                      key={phase}
-                      className={cn(
-                        "relative overflow-hidden rounded-md border bg-black/25 px-2 py-2",
-                        isActive ? "border-emerald-300/45 shadow-[0_0_24px_rgba(52,211,153,0.16)]" : count > 0 ? "border-fuchsia-300/25" : "border-midground/15",
-                      )}
-                    >
-                      <div className={cn("absolute inset-x-0 top-0 h-px", isActive ? "bg-emerald-300/80" : "bg-fuchsia-300/25")} />
-                      <div className="flex items-center justify-between gap-2">
-                        <span className={cn("text-[0.5rem] uppercase tracking-[0.12em]", isActive ? "text-emerald-100" : "text-text-tertiary")}>{String(index + 1).padStart(2, "0")}</span>
-                        <span className={cn("h-1.5 w-1.5 rounded-full", isActive ? "bg-emerald-300" : count > 0 ? "bg-fuchsia-300" : "bg-slate-600")} />
-                      </div>
-                      <p className={cn("mt-1 truncate font-mondwest text-[0.68rem] uppercase tracking-[0.12em]", isActive ? "text-emerald-100" : "text-foreground/75")}>{phase}</p>
-                      <p className="mt-0.5 text-[0.52rem] uppercase tracking-[0.1em] text-text-tertiary">{count} agent{count === 1 ? "" : "s"}</p>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          </section>
-
-          <aside className="rounded-lg border border-midground/15 bg-background-base/65 p-3" aria-label="Latest fleet event">
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <p className="font-mondwest text-[0.68rem] uppercase tracking-[0.16em] text-foreground">Narrative feed</p>
-              <p className="text-[0.56rem] uppercase tracking-[0.14em] text-text-tertiary">public-safe</p>
-            </div>
-            {latestEvent ? (
-              <div className={cn("rounded-md border bg-black/25 p-2", narrativeStyles(latestEvent.kind).border)}>
-                <div className="flex items-center gap-2">
-                  <span className={cn("h-2 w-2 rounded-full", narrativeStyles(latestEvent.kind).dot)} />
-                  <p className={cn("truncate text-[0.72rem] font-semibold", narrativeStyles(latestEvent.kind).text)}>{latestEvent.title}</p>
+            {/* KPI badges */}
+            <span className="text-[0.58rem] uppercase tracking-[0.12em] text-text-secondary">
+              <span className="text-foreground font-semibold">{agents.length}</span> agents
+            </span>
+            <span className="text-[0.58rem] text-cyan-300/80">
+              <span className="font-semibold">{fleetSummary.running}</span> running
+            </span>
+            <span className="text-[0.58rem] text-red-300/80">
+              <span className="font-semibold">{fleetSummary.errored}</span> attention
+            </span>
+            <span className="text-[0.58rem] text-emerald-300/80">
+              <span className="font-semibold">{fleetSummary.completed}</span> done
+            </span>
+            <span className="text-[0.58rem] text-fuchsia-300/80">
+              {fleetSummary.utilization}% util
+            </span>
+            <span className="text-[0.58rem] text-yellow-300/80">
+              hot: <span className="font-semibold">{fleetSummary.hotStation?.label ?? "—"}</span>
+            </span>
+            {/* Phase indicator */}
+            <span className="ml-auto text-[0.58rem] uppercase tracking-[0.14em] text-emerald-200/70">
+              {fleetSummary.activePhase}
+            </span>
+            {/* Ticker scroll — latest 3 events */}
+            {tickerEvents.length > 0 && (
+              <div className="ml-4 flex items-center gap-2 overflow-hidden max-w-[340px]" aria-label="Live event ticker">
+                <span className="shrink-0 text-[0.52rem] uppercase tracking-[0.14em] text-cyan-300/60">Live</span>
+                <div className="flex min-w-0 gap-2 overflow-x-auto no-scrollbar">
+                  {tickerEvents.slice(0, 3).map((ev) => {
+                    const s = narrativeStyles(ev.kind);
+                    return (
+                      <span key={`ticker-${ev.id}`} className={cn("inline-flex shrink-0 items-center gap-1 rounded-full border bg-background-base/50 px-2 py-0.5 text-[0.54rem]", s.border)}>
+                        <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", s.dot)} />
+                        <span className={cn("shrink-0 text-[0.5rem] uppercase tracking-[0.1em]", s.text)}>{narrativeKindLabel(ev.kind)}</span>
+                        <span className="truncate text-text-tertiary">{ev.title}</span>
+                      </span>
+                    );
+                  })}
                 </div>
-                <div className="mt-1 flex flex-wrap gap-1 text-[0.52rem] uppercase tracking-[0.12em] text-text-tertiary">
-                  <span>{narrativeKindLabel(latestEvent.kind)}</span>
-                  <span>·</span>
-                  <span>{phaseForWorkstation(latestEvent.workstationId)}</span>
-                  <span>·</span>
-                  <span>{relativeEventAge(latestEvent.timestamp)}</span>
-                </div>
-                <p className="mt-1 line-clamp-2 text-[0.62rem] text-text-secondary">{latestEvent.detail}</p>
               </div>
-            ) : (
-              <p className="rounded-md border border-midground/15 bg-black/20 p-2 text-[0.62rem] text-text-tertiary">
-                Waiting for the first fleet event.
-              </p>
             )}
-          </aside>
+          </div>
         </div>
 
         <canvas
           ref={canvasRef}
-          className="mx-auto h-auto w-full cursor-crosshair rounded-lg border border-fuchsia-300/10 bg-black shadow-[0_0_48px_rgba(52,211,153,0.08)]"
+          className={cn(
+            "mx-auto h-auto w-full rounded-lg border border-fuchsia-300/10 bg-black shadow-[0_0_48px_rgba(52,211,153,0.08)]",
+            hoveredStation ? "cursor-pointer" : "cursor-crosshair",
+          )}
           style={{ maxWidth: `${CANVAS_W}px`, padding: 0 }}
           onMouseMove={handleCanvasMouseMove}
           onMouseLeave={handleCanvasMouseLeave}
@@ -1534,28 +1884,45 @@ export default function FleetVisualizationPage() {
           aria-label={`Fleet map showing ${agents.length} agents across 8 workstations: ${fleetSummary.running} running, ${fleetSummary.errored} needing attention, ${fleetSummary.completed} completed`}
         />
 
-        <section className="mx-auto mt-3 max-w-[1260px] overflow-hidden rounded-lg border border-cyan-300/15 bg-black/45 px-3 py-2 shadow-[0_0_28px_rgba(34,211,238,0.06)]" aria-label="High signal fleet event ticker">
-          <div className="flex items-center gap-3">
-            <span className="shrink-0 rounded-full border border-cyan-300/25 bg-cyan-300/10 px-2 py-1 font-mondwest text-[0.56rem] uppercase tracking-[0.14em] text-cyan-100">
-              Live ticker
+        {/* Legend inline over canvas footer */}
+        <div className="mx-auto mt-2 flex max-w-[1260px] flex-wrap gap-3 text-[0.6rem] text-text-tertiary">
+          <span className="flex items-center gap-1">
+            <span className="h-2 w-2 rounded-full bg-cyan-400" /> Running
+          </span>
+          <span className="flex items-center gap-1">
+            <span className="h-2 w-2 rounded-full bg-emerald-400" /> Completed
+          </span>
+          <span className="flex items-center gap-1">
+            <span className="h-2 w-2 rounded-full bg-red-400" /> Error
+          </span>
+          <span className="flex items-center gap-1">
+            <span className="h-2 w-2 rounded-full bg-gray-400" /> Stale
+          </span>
+          <span className="flex items-center gap-1">
+            <span className="text-[0.6rem]">⬡</span> Orchestrator
+          </span>
+          <span className="flex items-center gap-1">
+            <span className="text-[0.55rem]">⚠</span> Alert
+          </span>
+          <span className="flex items-center gap-1 text-text-tertiary/70">
+            Click a station card for detail view
+          </span>
+          {prefersReducedMotion && (
+            <span className="flex items-center gap-1 text-yellow-400/70">
+              <span className="h-2 w-2 rounded-full bg-yellow-400/50" /> Reduced motion
             </span>
-            <div className="flex min-w-0 flex-1 flex-wrap gap-2 text-[0.58rem] text-text-secondary">
-              {tickerEvents.length > 0 ? tickerEvents.map((event) => {
-                const styles = narrativeStyles(event.kind);
-                return (
-                  <span key={`ticker-${event.id}`} className={cn("inline-flex max-w-full items-center gap-1.5 rounded-full border bg-background-base/50 px-2 py-1", styles.border)}>
-                    <span className={cn("h-1.5 w-1.5 shrink-0 rounded-full", styles.dot)} />
-                    <span className={cn("shrink-0 uppercase tracking-[0.12em]", styles.text)}>{narrativeKindLabel(event.kind)}</span>
-                    <span className="min-w-0 truncate text-text-tertiary">{event.title}</span>
-                    <span className="shrink-0 text-text-tertiary/70">{relativeEventAge(event.timestamp)}</span>
-                  </span>
-                );
-              }) : (
-                <span className="text-text-tertiary">Waiting for Fleet Map activity.</span>
-              )}
-            </div>
-          </div>
-        </section>
+          )}
+          {prefersHighContrast && (
+            <span className="flex items-center gap-1 text-cyan-300/80">
+              <span className="h-2 w-2 rounded-full border border-white bg-cyan-300/70" /> High contrast
+            </span>
+          )}
+          {paused && (
+            <span className="flex items-center gap-1 text-yellow-400/70">
+              <span className="h-2 w-2 rounded-full bg-yellow-400/50" /> Paused
+            </span>
+          )}
+        </div>
 
         {hoveredAgent && (
           <div
@@ -1587,42 +1954,6 @@ export default function FleetVisualizationPage() {
               open in Fleet →
             </Link>
           </div>
-        )}
-      </div>
-
-      <div className="mt-3 flex flex-wrap gap-3 text-[0.6rem] text-text-tertiary">
-        <span className="flex items-center gap-1">
-          <span className="h-2 w-2 rounded-full bg-cyan-400" /> Running
-        </span>
-        <span className="flex items-center gap-1">
-          <span className="h-2 w-2 rounded-full bg-emerald-400" /> Completed
-        </span>
-        <span className="flex items-center gap-1">
-          <span className="h-2 w-2 rounded-full bg-red-400" /> Error
-        </span>
-        <span className="flex items-center gap-1">
-          <span className="h-2 w-2 rounded-full bg-gray-400" /> Stale
-        </span>
-        <span className="flex items-center gap-1">
-          <span className="h-2 w-2 rounded-full bg-yellow-300" /> Handoff
-        </span>
-        <span className="flex items-center gap-1">
-          <span className="h-2 w-2 rounded-full bg-fuchsia-300" /> Mission
-        </span>
-        {prefersReducedMotion && (
-          <span className="flex items-center gap-1 text-yellow-400/70">
-            <span className="h-2 w-2 rounded-full bg-yellow-400/50" /> Reduced motion
-          </span>
-        )}
-        {prefersHighContrast && (
-          <span className="flex items-center gap-1 text-cyan-300/80">
-            <span className="h-2 w-2 rounded-full border border-white bg-cyan-300/70" /> High contrast
-          </span>
-        )}
-        {paused && (
-          <span className="flex items-center gap-1 text-yellow-400/70">
-            <span className="h-2 w-2 rounded-full bg-yellow-400/50" /> Paused
-          </span>
         )}
       </div>
 
@@ -1703,6 +2034,145 @@ export default function FleetVisualizationPage() {
           ))}
         </div>
       </nav>
+
+      {/* ── Station Detail Modal ──────────────────────────────── */}
+      {selectedStation && (() => {
+        const ws = WORKSTATIONS.find((w) => w.id === selectedStation);
+        if (!ws) return null;
+        const stationAgents = agents.filter((a) => a.workstationId === selectedStation);
+        const runningCount = stationAgents.filter((a) => a.status === "running").length;
+        const errorCount = stationAgents.filter((a) => a.status === "error").length;
+        const completedCount = stationAgents.filter((a) => a.status === "completed").length;
+        const totalCost = stationAgents.reduce((sum, a) => sum + (a.cost || 0), 0);
+        const totalToolCalls = stationAgents.reduce((sum, a) => sum + (a.toolCalls || 0), 0);
+        const uniqueModels = [...new Set(stationAgents.map((a) => a.model))];
+        const orchestratorCount = stationAgents.filter((a) => a.role === "orchestrator").length;
+        const sortedAgents = [...stationAgents].sort((a, b) => {
+          const prio: Record<string, number> = { running: 0, error: 1, stale: 2, completed: 3 };
+          return (prio[a.status] ?? 4) - (prio[b.status] ?? 4);
+        });
+
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm"
+            onClick={() => setSelectedStation(null)}
+            onKeyDown={(e) => { if (e.key === "Escape") setSelectedStation(null); }}
+            role="dialog"
+            aria-modal="true"
+            aria-label={`${ws.label} station detail`}
+          >
+            <div
+              className="relative max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-fuchsia-300/20 bg-background-base/98 p-6 shadow-[0_0_60px_rgba(167,139,250,0.2)] backdrop-blur-xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Close button */}
+              <button
+                className="absolute right-4 top-4 rounded-full border border-midground/20 p-1.5 text-text-tertiary hover:text-foreground hover:border-midground/50 transition-colors"
+                onClick={() => setSelectedStation(null)}
+                aria-label="Close station detail"
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+              </button>
+
+              {/* Header */}
+              <div className="flex items-center gap-3 mb-4">
+                <span className="text-2xl">{ws.emoji}</span>
+                <div>
+                  <h2 className="font-mondwest text-lg uppercase tracking-[0.14em] text-foreground">{ws.label}</h2>
+                  <p className="text-[0.62rem] text-text-tertiary">{ws.caption}</p>
+                </div>
+              </div>
+
+              {/* KPI summary row */}
+              <div className="grid grid-cols-4 gap-3 mb-5">
+                <div className="rounded-lg border border-midground/15 bg-black/25 px-3 py-2 text-center">
+                  <p className="text-xl font-bold text-foreground">{stationAgents.length}</p>
+                  <p className="text-[0.54rem] uppercase tracking-[0.12em] text-text-tertiary">Total</p>
+                </div>
+                <div className="rounded-lg border border-cyan-400/20 bg-cyan-400/10 px-3 py-2 text-center">
+                  <p className="text-xl font-bold text-cyan-300">{runningCount}</p>
+                  <p className="text-[0.54rem] uppercase tracking-[0.12em] text-cyan-400/70">Running</p>
+                </div>
+                <div className="rounded-lg border border-red-400/20 bg-red-400/10 px-3 py-2 text-center">
+                  <p className="text-xl font-bold text-red-300">{errorCount}</p>
+                  <p className="text-[0.54rem] uppercase tracking-[0.12em] text-red-400/70">Errors</p>
+                </div>
+                <div className="rounded-lg border border-emerald-400/20 bg-emerald-400/10 px-3 py-2 text-center">
+                  <p className="text-xl font-bold text-emerald-300">{completedCount}</p>
+                  <p className="text-[0.54rem] uppercase tracking-[0.12em] text-emerald-400/70">Done</p>
+                </div>
+              </div>
+
+              {/* Stats row */}
+              <div className="flex flex-wrap gap-4 mb-4 text-[0.6rem] text-text-secondary">
+                <span>💰 ${totalCost.toFixed(3)} cost</span>
+                <span>🔧 {totalToolCalls} tool calls</span>
+                <span>🧠 {uniqueModels.length} models</span>
+                <span>⬡ {orchestratorCount} orchestrators</span>
+                <span>🖥️ {uniqueModels.map((m) => m.split("/").pop()?.slice(0, 8) ?? m.slice(0, 8)).join(", ")}</span>
+              </div>
+
+              {/* Agent roster */}
+              <div className="space-y-1.5">
+                <h3 className="text-[0.62rem] uppercase tracking-[0.14em] text-text-tertiary mb-2">
+                  Agent Roster ({stationAgents.length})
+                </h3>
+                {sortedAgents.length === 0 ? (
+                  <p className="rounded-lg border border-midground/15 bg-black/20 p-3 text-[0.62rem] text-text-tertiary text-center">
+                    No agents in this station right now.
+                  </p>
+                ) : (
+                  sortedAgents.map((agent) => (
+                    <div
+                      key={agent.id}
+                      className="group flex items-center justify-between gap-3 rounded-lg border border-midground/10 bg-black/20 px-3 py-2 hover:border-midground/25 transition-colors cursor-pointer"
+                      onClick={() => navigate(agent.sessionUrl)}
+                      title="Click to open agent details"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className={cn(
+                          "h-2.5 w-2.5 shrink-0 rounded-full",
+                          agent.status === "running" && "bg-cyan-400 animate-pulse",
+                          agent.status === "completed" && "bg-emerald-400",
+                          agent.status === "error" && "bg-red-400",
+                          agent.status === "stale" && "bg-gray-400",
+                        )} />
+                        <span className="truncate text-[0.72rem] text-foreground">{agent.title}</span>
+                        {agent.role === "orchestrator" && (
+                          <span className="shrink-0 text-[0.6rem] text-fuchsia-300/70" title="Orchestrator">⬡</span>
+                        )}
+                        {agent.attentionLevel === "alert" && (
+                          <span className="shrink-0 text-[0.55rem] text-red-400/80">⚠</span>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-3 shrink-0 text-[0.58rem]">
+                        <span className="text-text-secondary">{agent.model.split("/").pop()?.slice(0, 12) ?? agent.model.slice(0, 12)}</span>
+                        <span className="text-text-tertiary">{friendlyToolName(agent.currentTool).slice(0, 16)}</span>
+                        <span className="text-text-tertiary tabular-nums">{agent.toolCalls} calls</span>
+                        <span className="text-text-tertiary tabular-nums">${agent.cost.toFixed(2)}</span>
+                        <span className={cn(
+                          "rounded-full px-1.5 py-0.5 text-[0.48rem] uppercase tracking-[0.1em]",
+                          agent.status === "running" && "border border-cyan-400/30 bg-cyan-400/10 text-cyan-300/80",
+                          agent.status === "completed" && "border border-emerald-400/30 bg-emerald-400/10 text-emerald-300/80",
+                          agent.status === "error" && "border border-red-400/30 bg-red-400/10 text-red-300/80",
+                          agent.status === "stale" && "border border-slate-400/30 bg-slate-400/10 text-slate-300/80",
+                        )}>
+                          {agent.status}
+                        </span>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {/* Footer hint */}
+              <p className="mt-4 text-[0.54rem] text-text-tertiary text-center">
+                Click any agent to navigate to their Mission Control session · Press <kbd className="px-1 rounded border border-midground/20 bg-black/30 text-[0.5rem]">Esc</kbd> or click outside to close
+              </p>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
