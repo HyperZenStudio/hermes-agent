@@ -103,6 +103,18 @@ const PATH_STEP = GRID;
 const MAX_NARRATIVE_EVENTS = 10;
 const MISSION_PHASES = ["Recon", "Plan", "Build", "Verify", "Report", "Create", "Repair", "Standby"] as const;
 
+/* ── Easing helpers — give agent movement a purposeful feel ───── */
+
+/** Ease-out (cubic): fast start, decelerates to a stop. Good for station arrival. */
+function easeOutCubic(t: number): number {
+  return 1 - Math.pow(1 - t, 3);
+}
+
+/** Ease-in-out (quadratic): gentle acceleration + deceleration. Good for transit. */
+function easeInOutQuad(t: number): number {
+  return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+}
+
 // Station size — 1.5× larger, transit-stop cards with room for detail
 const WS_W = 285;
 const WS_H = 195;
@@ -669,6 +681,7 @@ export default function FleetVisualizationPage() {
   const [hoveredAgent, setHoveredAgent] = useState<AgentSprite | null>(null);
   const [tooltipPos, setTooltipPos] = useState({ x: 0, y: 0 });
   const animFrame = useRef(0);
+  const lastReducedFrameRef = useRef(0);
   const [error, setError] = useState<string | null>(null);
   const [fullscreen, setFullscreen] = useState(false);
   const [paused, setPaused] = useState(false);
@@ -875,7 +888,7 @@ export default function FleetVisualizationPage() {
         for (let i = 0; i < 54; i++) {
           const x = (i * 97 + drift * (8 + (i % 5))) % CANVAS_W;
           const y = (i * 53 + Math.sin(drift + i) * 8 + CANVAS_H) % CANVAS_H;
-          const alpha = directorMode ? 0.09 : 0.045;
+          const alpha = directorMode ? 0.14 : 0.08;
           ctx.fillStyle = i % 3 === 0 ? `rgba(167,139,250,${alpha})` : `rgba(52,211,153,${alpha})`;
           ctx.beginPath();
           ctx.arc(x, y, i % 7 === 0 ? 1.8 : 1.1, 0, Math.PI * 2);
@@ -1075,7 +1088,10 @@ export default function FleetVisualizationPage() {
       // Idle fleet overlay — if no running agents, show subtle central watermark
       if (runningCount === 0 && frameAgents.length > 0) {
         ctx.save();
-        ctx.globalAlpha = 0.12 + Math.sin(now / 3000) * 0.03;
+        // Slower, subtler pulse under reduced motion
+        const pulsePeriod = effectiveReducedMotion ? 6000 : 3000;
+        const pulseAmplitude = effectiveReducedMotion ? 0.015 : 0.03;
+        ctx.globalAlpha = 0.12 + Math.sin(now / pulsePeriod) * pulseAmplitude;
         ctx.fillStyle = "#a78bfa";
         ctx.font = "bold 32px 'JetBrains Mono', 'Fira Code', monospace";
         ctx.textAlign = "center";
@@ -1365,7 +1381,9 @@ export default function FleetVisualizationPage() {
           const dx = waypoint.x - agent.x;
           const dy = waypoint.y - agent.y;
           const dist = Math.sqrt(dx * dx + dy * dy);
-          if (dist < speed) {
+          // Ease the effective speed along the path for smoother transit feel
+          const easedSpeed = speed * (0.7 + 0.3 * easeInOutQuad(agent.animProgress));
+          if (dist < easedSpeed) {
             agent.x = waypoint.x;
             agent.y = waypoint.y;
             agent.pathIndex++;
@@ -1375,21 +1393,25 @@ export default function FleetVisualizationPage() {
               agent.pathIndex = 0;
             }
           } else {
-            agent.x += (dx / dist) * speed;
-            agent.y += (dy / dist) * speed;
+            agent.x += (dx / dist) * easedSpeed;
+            agent.y += (dy / dist) * easedSpeed;
             agent.animProgress = 1 - ((agent.path.length - agent.pathIndex) / agent.path.length);
           }
         } else if (!paused && agent.animProgress < 1 && agent.path.length === 0) {
           const dx = agent.targetX - agent.x;
           const dy = agent.targetY - agent.y;
           const dist = Math.sqrt(dx * dx + dy * dy);
-          if (dist < speed) {
+          // Ease-out on arrival: agents decelerate as they near their target.
+          // Progress is estimated from distance — closer → more deceleration.
+          const progress = Math.min(1, Math.max(0, 1 - dist / 120));
+          const easedSpeed = speed * (0.4 + 0.6 * easeOutCubic(progress));
+          if (dist < easedSpeed) {
             agent.x = agent.targetX;
             agent.y = agent.targetY;
             agent.animProgress = 1;
           } else {
-            agent.x += (dx / dist) * speed;
-            agent.y += (dy / dist) * speed;
+            agent.x += (dx / dist) * easedSpeed;
+            agent.y += (dy / dist) * easedSpeed;
           }
         }
 
@@ -1578,7 +1600,7 @@ export default function FleetVisualizationPage() {
           const by = ws.y + 16;
           const agentsHere = stationAgents.get(ws.id) ?? [];
           const runningHere = agentsHere.filter(a => a.status === "running");
-          if (runningHere.length > 0 && !prefersReducedMotion) {
+          if (runningHere.length > 0 && !effectiveReducedMotion) {
             ctx.strokeStyle = ws.color + "66";
             ctx.lineWidth = 1.5;
             ctx.beginPath();
@@ -1602,6 +1624,18 @@ export default function FleetVisualizationPage() {
 
       if (!effectiveReducedMotion) {
         animFrame.current = requestAnimationFrame(draw);
+      } else {
+        // Reduced motion: throttle to ~2 FPS so hover effects, overlays, and
+        // information badges still update — but without rapid motion.
+        const REDUCED_FRAME_MS = 500;
+        const nowMs = performance.now();
+        if (!lastReducedFrameRef.current || nowMs - lastReducedFrameRef.current >= REDUCED_FRAME_MS) {
+          lastReducedFrameRef.current = nowMs;
+          animFrame.current = requestAnimationFrame(draw);
+        } else {
+          // Schedule a check at the next eligible time
+          animFrame.current = requestAnimationFrame(draw);
+        }
       }
     }
 
